@@ -172,51 +172,68 @@ function geometry(part) {
   }
   const L = d.L || [], R = d.R || [], T = d.T || [];
   const scene = !board && !!d.inputs;
-  const visual = scene ? Effects.H + 6 : { lcd:78, oled:92 }[d.visual] || 50;
-  const w = d.visual === 'lcd' || d.visual === 'oled' ? 232 : board || scene ? 170 : 150;
+  const visual = scene ? Effects.H + 6 : { lcd:78, oled:92 }[d.visual] || 54;
+  const w = d.visual === 'lcd' || d.visual === 'oled' ? 232 : board ? 190 : 170;
   const art = d.visual || scene;
   const rows = Math.max(L.length, R.length);
-  const hgt = Math.max(30 + rows * 17 + 8, art ? 30 + visual + (rows ? rows * 17 : 0) + 8 : 0);
+  const pitch = rows > 24 ? 13 : 17;     // very large boards use closer pins
   const top = art ? 30 + visual : 34;
-  const height = Math.max(hgt, top + rows * 17);
-  L.forEach((p, i) => pins[p] = [0, top + i*17, p]);
-  R.forEach((p, i) => pins[p] = [w, top + i*17, p]);
+  const hardware = !board && (!R.length || part.type === 'l298n' || part.type === 'resistor') && Art.hardware(() => 1, part.type).length > 0;   // has a picture beside its pins
+  const height = Math.max(top + rows * pitch + 8, hardware ? top + 58 : 0, board ? 190 : 0, art ? 30 + visual + 8 : 0);
+  L.forEach((p, i) => pins[p] = [0, top + i*pitch, p]);
+  R.forEach((p, i) => pins[p] = [w, top + i*pitch, p]);
   T.forEach((p, i) => pins[p] = [45 + i*55, 0, p]);
-  return { w, h:height, pins, d, visual, scene };
+  return { w, h:height, pins, d, visual, scene, hardware, top };
 }
 
 function drawVisual(part, g, v) {
   const mid = g.w / 2, out = [], on = (v.level || 0) > 0;
   const t = (x, y, str, attrs) => s('text', { x, y, 'text-anchor':'middle', ...attrs }, str);
   switch (g.d.visual) {
-    case 'supply': out.push(s('rect', { x:mid - 40, y:34, width:80, height:30, rx:4, fill:'#111827' }),
-      t(mid, 54, `${part.volts || 12} V DC`, { 'data-volts':part.volts || 12, style:'fill:#7CFC9A;font-size:14px;font-weight:700' })); break;
+    case 'supply': out.push(s('rect', { x:mid - 50, y:30, width:100, height:40, rx:6, fill:'#111827', stroke:'#8b929c' }), s('circle', { cx:mid - 38, cy:50, r:5, fill:'#d50000' }), s('circle', { cx:mid + 38, cy:50, r:5, fill:'#222', stroke:'#777' }),
+      t(mid, 55, `${part.volts || 12} V DC`, { 'data-volts':part.volts || 12, style:'fill:#7CFC9A;font-size:14px;font-weight:700' })); break;
     case 'led': { const c = LED_COLORS[part.color] || LED_COLORS.red;
-      out.push(s('circle', { cx:mid, cy:48, r:15, fill:c, 'data-led':part.color || 'red', opacity:on ? 0.5 + v.level*0.5 : 0.28, stroke:'#fff', 'stroke-width':1, style:on ? `filter:drop-shadow(0 0 10px ${c})` : null })); break; }
-    case 'rgb': { const c = v.rgb || [0,0,0]; out.push(s('circle', { cx:mid, cy:48, r:15, fill:c.some(x => x) ? `rgb(${c.map(x => Math.round(x*255))})` : '#555' })); break; }
-    case 'bulb': out.push(s('circle', { cx:mid, cy:48, r:16, fill:on ? '#ffe45c' : '#777', style:on ? 'filter:drop-shadow(0 0 12px #ffd000)' : null })); break;
-    case 'buzzer': out.push(s('circle', { cx:mid, cy:48, r:14, fill:'#111' }), t(mid, 52, on ? '♪ BEEP' : 'quiet', { style:on ? 'fill:#ffd54f' : null })); break;
+      out.push(s('path', { d:`M${mid - 5} 60V76M${mid + 5} 60V72`, stroke:'#c9ced6', 'stroke-width':2.5 }),
+        s('path', { d:`M${mid - 12} 60V46a12 14 0 0 1 24 0V60Z`, fill:c, 'data-led':part.color || 'red', opacity:on ? 0.55 + v.level*0.45 : 0.4, style:on ? `filter:drop-shadow(0 0 10px ${c})` : null }),
+        s('rect', { x:mid - 15, y:58, width:30, height:5, rx:2, fill:c, opacity:0.8 }), s('path', { d:`M${mid - 6} 55V45a7 8 0 0 1 4-7`, stroke:'#fff', 'stroke-width':2.5, fill:'none', opacity:0.6 })); break; }
+    case 'rgb': { const c = v.rgb || [0,0,0], color = c.some(x => x) ? `rgb(${c.map(x => Math.round(x*255))})` : '#cfd6de';
+      out.push(s('path', { d:`M${mid - 9} 60V76M${mid - 3} 60V80M${mid + 3} 60V74M${mid + 9} 60V70`, stroke:'#c9ced6', 'stroke-width':2 }),
+        s('path', { d:`M${mid - 13} 60V46a13 14 0 0 1 26 0V60Z`, fill:color, style:c.some(x => x) ? `filter:drop-shadow(0 0 10px ${color})` : null })); break; }
+    case 'bulb': out.push(s('path', { d:`M${mid - 8} 62C${mid - 8} 55 ${mid - 18} 52 ${mid - 18} 42a18 18 0 0 1 36 0C${mid + 18} 52 ${mid + 8} 55 ${mid + 8} 62Z`, fill:on ? '#ffe45c' : '#cfd6de', stroke:'#8b929c', style:on ? 'filter:drop-shadow(0 0 14px #ffd000)' : null }),
+        s('path', { d:`M${mid - 5} 60L${mid - 4} 44l4 5l4-5l1 16`, fill:'none', stroke:on ? '#c2410c' : '#6b7280', 'stroke-width':1.5 }),
+        s('rect', { x:mid - 9, y:62, width:18, height:12, rx:2, fill:'#b9c0c9' }), s('path', { d:`M${mid - 9} 66h18M${mid - 9} 70h18`, stroke:'#6b7280' })); break;
+    case 'buzzer': out.push(s('circle', { cx:mid, cy:50, r:22, fill:'#15171c', stroke:'#555', 'stroke-width':2 }), s('circle', { cx:mid, cy:50, r:5, fill:'#000', stroke:'#777' }),
+      t(mid - 13, 38, '+', { style:'font-size:11px' }), t(g.w - 28, 54, on ? '♪ BEEP' : 'quiet', { style:on ? 'fill:#ffd54f' : null })); break;
     case 'motor': case 'fan': case 'pump': {
-      const run = Math.abs(v.level || 0) > 0;
+      const run = Math.abs(v.level || 0) > 0, kind = g.d.visual;
       const speed = Math.abs(v.level || 0) * (v.volts ? v.volts / 12 : 1);   // more volts, faster fan and pump
-      if (v.volts) out.push(t(26, 52, `${v.volts} V`));
-      out.push(s('g', { class: run ? 'spin' + (v.level < 0 ? ' rev' : '') : null, style:run ? `animation-duration:${(0.35 / speed).toFixed(2)}s;animation-delay:-${(performance.now() / 1000 % (0.35 / speed)).toFixed(3)}s` : null },
-        s('circle', { cx:mid, cy:50, r:17, fill:'#eceff1' }), s('path', { d:`M${mid-15} 50H${mid+15}M${mid} 35V65`, stroke:'#37474f', 'stroke-width':6 })));
-      out.push(t(g.w - 28, 52, run ? (g.d.visual === 'pump' ? 'FLOW' : v.level < 0 ? 'REV' : 'ON') : 'OFF'));
+      if (v.volts) out.push(t(26, 54, `${v.volts} V`));
+      const spin = { class:run ? 'spin' + (v.level < 0 ? ' rev' : '') : null, style:run ? `animation-duration:${(0.35 / speed).toFixed(2)}s;animation-delay:-${(performance.now() / 1000 % (0.35 / speed)).toFixed(3)}s` : null };
+      if (kind === 'motor') out.push(s('rect', { x:mid - 44, y:39, width:20, height:24, rx:6, fill:'#c9ced6', stroke:'#6b7280' }), s('rect', { x:mid - 28, y:36, width:44, height:30, rx:5, fill:'#f5b301', stroke:'#9a6f00' }),
+        s('g', spin, s('circle', { cx:mid + 24, cy:51, r:20, fill:'#222' }), s('circle', { cx:mid + 24, cy:51, r:12, fill:'#f5b301' }), s('path', { d:`M${mid + 12} 51h24M${mid + 24} 39v24`, stroke:'#222', 'stroke-width':3 })));
+      if (kind === 'fan') out.push(s('rect', { x:mid - 25, y:27, width:50, height:50, rx:7, fill:'#15171c' }), s('circle', { cx:mid, cy:52, r:22, fill:'#2b2f36' }),
+        s('g', spin, s('circle', { cx:mid, cy:52, r:22, fill:'none' }), [0,1,2,3,4,5,6].map(i => s('path', { d:`M${mid} 52q8 -4 6 -20q-12 2 -6 20Z`, fill:'#7b828c', transform:`rotate(${i * 360 / 7} ${mid} 52)` })), s('circle', { cx:mid, cy:52, r:7, fill:'#4b515b' })));
+      if (kind === 'pump') { out.push(s('rect', { x:mid + 6, y:36, width:30, height:9, fill:'#d5d9de', stroke:'#8b929c' }), s('rect', { x:mid - 24, y:34, width:34, height:42, rx:9, fill:'#1d4ed8', stroke:'#0b2a7a' }),
+          s('g', spin, s('circle', { cx:mid - 7, cy:56, r:11, fill:'#e9edf0' }), s('path', { d:`M${mid - 17} 56h20M${mid - 7} 46v20`, stroke:'#1d4ed8', 'stroke-width':3 })));
+        if (run) for (let i = 0; i < 3; i++) { const q = (performance.now() / 600 + i / 3) % 1; out.push(s('circle', { cx:mid + 38 + q * 12, cy:41 + q * q * 30, r:3, fill:'#7dd3fc' })); } }
+      out.push(t(g.w - 22, 72, run ? (kind === 'pump' ? 'FLOW' : v.level < 0 ? 'REV' : 'ON') : 'OFF'));
       break;
     }
-    case 'servo': { const a = (v.angle ?? 90) * Math.PI / 180;
-      out.push(s('circle', { cx:mid, cy:58, r:5, fill:'#fff' }), s('line', { x1:mid, y1:58, x2:mid - Math.cos(a)*26, y2:58 - Math.sin(a)*26, stroke:'#fff', 'stroke-width':5 }), t(g.w - 22, 48, (v.angle ?? 90) + '°')); break; }
-    case 'relay': g.d.relays.forEach((r, i) => out.push(s('rect', { x:36 + i*42, y:36, width:36, height:22, rx:4, fill:v['r'+i] ? '#2e7d32' : '#455a64' }), t(54 + i*42, 51, v['r'+i] ? 'ON' : 'OFF'))); break;
+    case 'servo': { const a = (v.angle ?? 90) * Math.PI / 180, x = mid - Math.cos(a)*24, y = 52 - Math.sin(a)*24;
+      out.push(s('rect', { x:mid - 36, y:52, width:72, height:6, fill:'#1e5fd0' }), s('rect', { x:mid - 24, y:46, width:48, height:30, rx:3, fill:'#1e5fd0', stroke:'#0b3a8a' }),
+        s('circle', { cx:mid, cy:52, r:9, fill:'#d5d9de' }), s('line', { x1:mid, y1:52, x2:x, y2:y, stroke:'#f4f7ff', 'stroke-width':6, 'stroke-linecap':'round' }), s('circle', { cx:mid, cy:52, r:3, fill:'#555' }), t(g.w - 22, 44, (v.angle ?? 90) + '°')); break; }
+    case 'relay': g.d.relays.forEach((r, i) => { const x = g.d.relays.length === 1 ? mid - 22 : mid - 48 + i*52;
+      out.push(s('rect', { x, y:30, width:44, height:40, rx:3, fill:'#1e6fd0', stroke:'#0b3a8a' }), t(x + 22, 43, '5V RELAY', { style:'font-size:6.5px' }), t(x + 22, 52, '10A 250V', { style:'font-size:6px' }),
+        s('circle', { cx:x + 9, cy:62, r:4, fill:v['r'+i] ? '#35ff6a' : '#223', style:v['r'+i] ? 'filter:drop-shadow(0 0 5px #35ff6a)' : null }), t(x + 28, 65, v['r'+i] ? 'ON' : 'OFF')); }); break;
     case 'lcd': out.push(s('rect', { x:10, y:30, width:g.w-20, height:70, rx:4, fill:v.powered ? '#1b5e20' : '#263238' }),
       ...(v.rows || []).map((row, i) => s('text', { x:18, y:46 + i*16, style:'font-family:monospace;font-size:12px;fill:#d4ffb0;white-space:pre', 'xml:space':'preserve', textLength:row.length * (g.w-36) / row.length, lengthAdjust:'spacingAndGlyphs' }, row))); break;
     case 'oled': out.push(s('rect', { x:10, y:30, width:g.w-20, height:86, rx:4, fill:'#000' }),
       ...(v.rows || []).map((row, i) => s('text', { x:16, y:41 + i*10, style:'font-family:monospace;font-size:9px;fill:#6fe3ff;white-space:pre', 'xml:space':'preserve' }, row))); break;
   }
   if (on && g.d.visual === 'led') { const c = LED_COLORS[part.color] || LED_COLORS.red;
-    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; out.push(s('line', { x1:mid + Math.cos(a) * 19, y1:48 + Math.sin(a) * 19, x2:mid + Math.cos(a) * 26, y2:48 + Math.sin(a) * 26, stroke:c, 'stroke-width':2.5, opacity:v.level })); } }
+    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; out.push(s('line', { x1:mid + Math.cos(a) * 19, y1:48 + Math.sin(a) * 19, x2:mid + Math.cos(a) * 25, y2:48 + Math.sin(a) * 25, stroke:c, 'stroke-width':2.5, opacity:v.level })); } }
   if (on && g.d.visual === 'buzzer') for (let i = 0; i < 2; i++) { const p = (performance.now() / 500 + i / 2) % 1;
-    out.push(s('circle', { cx:mid, cy:48, r:16 + p * 22, fill:'none', stroke:'#ffd54f', 'stroke-width':2, opacity:1 - p })); }
+    out.push(s('circle', { cx:mid, cy:50, r:22 + p * 18, fill:'none', stroke:'#ffd54f', 'stroke-width':2, opacity:1 - p })); }
   return out;
 }
 
@@ -277,30 +294,47 @@ async function lab(projectId, review) {
     const pinNodes = [];     // drawn above the wires so a used pin can still be tapped
     const partNodes = [...geo.values()].map(({ p, g }) => {
       const board = own(BOARDS, p.type);
-      const fill = board ? g.d.color : g.d.grid ? '#8d8a80' : ({ Outputs:'#6d3544', Displays:'#355848', Basics:'#5a5348' }[g.d.cat] || '#2f4a6d');
+      const fill = board ? g.d.color : g.d.grid ? '#e8e6df' : Art.pcb(p.type);
       return s('g', { class:'part' + (selected === p.id ? ' sel' : ''), transform:`translate(${p.x},${p.y})` },
         s('rect', { class:'body grab', width:g.w, height:g.h, rx:3, fill, onpointerdown:e => drag(e, p) }),
-        s('text', { x:g.w/2, y:g.d.grid ? 133 : 18, 'text-anchor':'middle', style:'font-weight:700;font-size:11px' }, g.d.name),
+        picture(p, g, board),
+        s('text', { x:g.w/2, y:g.d.grid ? 133 : 18, 'text-anchor':'middle', style:'font-weight:700;font-size:11px' + (g.d.grid ? ';fill:#333' : '') }, g.d.name),
         drawVisual(p, g, view.get(p.id) || {}),
         g.scene ? sceneNode(p, g, circuit) : null,
         Object.entries(g.pins).map(([name, [x, y, label]]) => {
           const k = p.id + '.' + name;
           const tx = x === 0 ? 10 : x === g.w ? g.w - 10 : x;
           return s('g', {},
-            label && !g.d.grid ? s('text', { x:tx, y:y === 0 ? 38 : y + 3.5, 'text-anchor':x === 0 ? 'start' : x === g.w ? 'end' : 'middle' }, board ? label.replace('GND2', 'GND') : label) : null,
-            g.d.grid && label && name.endsWith('1') ? s('text', { x:20, y:y + 3 }, label) : null,
+            label && !g.d.grid ? s('text', { x:tx, y:y === 0 ? -9 : y + 3.5, style:y === 0 ? 'fill:#17203a;font-weight:700' : null, 'text-anchor':x === 0 ? 'start' : x === g.w ? 'end' : 'middle' }, board ? label.replace('GND2', 'GND') : label) : null,
+            g.d.grid && label && name.endsWith('1') ? s('text', { x:20, y:y + 3, style:`fill:${label === '+' ? '#d50000' : '#1565c0'};font-weight:700` }, label) : null,
             pinNodes.push(s('circle', { class:'pin' + (armed === k ? ' armed' : ''), 'data-pin':k, cx:p.x + x, cy:p.y + y, r:5.5, onclick:() => pinClick(k) }, s('title', {}, `${g.d.name}: ${name}`))) && null);
         }));
     });
+    const side = k => { const [id, pin] = k.split('.'); const x = geo.get(id), q = x.g.pins[pin]; return q[1] === 0 && !x.g.d.grid ? 'up' : q[0] === 0 ? -1 : q[0] === x.g.w ? 1 : 0; };
+    const style = design.wireStyle || '90';
     const wireNodes = design.wires.map(([a, b, chosen], i) => {
       const p = at(a), q = at(b); if (!p || !q) return null;
-      const mx = (p[0] + q[0]) / 2, sag = Math.max(p[1], q[1]) + 25;
-      const power = /\.(5V|3V3|VIN|VCC|VDD|\+)$/.test(a + '') || /\.(5V|3V3|VIN|VCC|VDD|\+)$/.test(b);
-      const ground = /\.(GND2?|VSS|-|K)$/.test(a) || /\.(GND2?|VSS|-|K)$/.test(b);
-      return s('path', { class:'wire' + (selected === 'w' + i ? ' sel' : ''), d:`M${p[0]} ${p[1]}Q${mx} ${sag} ${q[0]} ${q[1]}`, stroke:WIRE_COLORS[chosen] || (ground ? '#111' : power ? '#d50000' : COLORS[i % COLORS.length]),
+      const power = /\.(5V|3V3|VIN|VCC(IN|\d)?|VDD|\+)$/;
+      const ground = /\.(GND(IN|\d)?|VSS|-|K)$/;
+      const auto = ground.test(a) || ground.test(b) ? '#111' : power.test(a) || power.test(b) ? '#d50000' : COLORS[i % COLORS.length];
+      return s('path', { class:'wire' + (selected === 'w' + i ? ' sel' : ''), d:Art.wire([...p, side(a)], [...q, side(b)], style, i), stroke:WIRE_COLORS[chosen] || auto,
         'data-wire':i, onclick:() => { selected = 'w' + i; draw(); showColors(); } });
     });
     svg.replaceChildren(...partNodes, ...wireNodes.filter(Boolean), ...pinNodes);
+  }
+  /* the drawing of the real board or part, behind the pins */
+  function picture(p, g, board) {
+    let nodes = [];
+    if (board) nodes = Art.board(s, g.d, g.w, g.h);
+    else if (g.d.grid) nodes = [s('rect', { x:8, y:90, width:g.w - 16, height:5, fill:'#cfccc2' }),
+      ...[20, 38].map(y => s('line', { x1:30, y1:y - 8, x2:g.w - 8, y2:y - 8, stroke:y === 20 ? '#d50000' : '#1565c0', 'stroke-width':1 }))];
+    else if (p.type === 'powerrail') nodes = [[64, '#d50000', '+'], [86, '#111', '−']].flatMap(([x, color, sign]) => [
+      s('rect', { x, y:g.top - 8, width:10, height:g.h - g.top, rx:3, fill:color }), s('text', { x:x + 5, y:g.top + 3, 'text-anchor':'middle' }, sign)]);
+    else if (g.hardware) {
+      const x = p.type === 'resistor' ? 30 : 52, y = g.top - 8, w = g.w - x - (p.type === 'l298n' ? 52 : p.type === 'resistor' ? 30 : 8), ht = g.h - y - 6, k = Math.min(w / 100, ht / 56);
+      nodes = [s('g', { transform:`translate(${x + (w - 100 * k) / 2} ${y + (ht - 56 * k) / 2}) scale(${k})`, 'data-hardware':p.type }, Art.hardware(s, p.type))];
+    }
+    return s('g', { class:'art', onpointerdown:e => drag(e, p) }, nodes);
   }
   function paintScene(entry) {
     const { node, p, w } = entry, state = (runner?.circuit || preview).state.get(p.id);
@@ -387,7 +421,10 @@ async function lab(projectId, review) {
     const wire = /^w\d+$/.test(selected || '') && design.wires[+selected.slice(1)];
     wireSelect.value = wire ? wire[2] || '' : wireColor;
   }
-  const colorBar = h('div', { class:'colorbar' }, h('label', {}, 'Wire colour ', wireSelect), ledLabel, voltLabel);
+  const shapeSelect = h('select', { 'aria-label':'Wire shape', onchange:e => { design.wireStyle = e.target.value; changed(); draw(); } },
+    [['90', '90° bends'], ['45', '45° bends'], ['straight', 'Straight'], ['curved', 'Curved']].map(([v, label]) => h('option', { value:v }, label)));
+  shapeSelect.value = design.wireStyle || '90';
+  const colorBar = h('div', { class:'colorbar' }, h('label', {}, 'Wire shape ', shapeSelect), h('label', {}, 'Wire colour ', wireSelect), ledLabel, voltLabel);
 
   /* sensor controls */
   const inputs = new Map();   // remembered sensor values across runs
@@ -500,7 +537,8 @@ async function lab(projectId, review) {
   const serialInput = h('input', { placeholder:'Send to Serial', 'aria-label':'Serial input', onkeydown:e => { if (e.key === 'Enter' && runner) { runner.circuit.send(e.target.value + '\n'); e.target.value = ''; } } });
 
   const palette = h('div', { class:'panel palette' },
-    h('h4', {}, 'Boards'), Object.entries(BOARDS).map(([t, b]) => h('button', { onclick:() => add(t) }, '+ ' + b.name)),
+    [['Arduino boards', 'arduino'], ['ESP boards', 'esp']].map(([label, family]) => [h('h4', {}, label),
+      Object.entries(BOARDS).filter(([, b]) => b.family === family).map(([t, b]) => h('button', { onclick:() => add(t) }, '+ ' + b.name))]),
     CATEGORIES.map(cat => [h('h4', {}, cat), Object.entries(PARTS).filter(([, p]) => p.cat === cat).map(([t, p]) => h('button', { onclick:() => add(t) }, '+ ' + p.name))]));
 
   const center = h('div', { class:'panel' },

@@ -56,6 +56,7 @@ function cleanDesign(d) {
   const colour = /^(red|green|blue|yellow|orange|white|pink|purple|black|brown|grey)$/;
   const id = /^[a-z0-9]{1,20}$/i, pin = /^[a-z0-9]{1,20}\.[A-Za-z0-9+\-]{1,8}$/i;
   return {
+    ...(['90', '45', 'straight', 'curved'].includes(d.wireStyle) && { wireStyle: d.wireStyle }),
     parts: d.parts.map(p => { must(id.test(p.id) && id.test(p.type), 'Invalid component.');
       return { id: p.id, type: p.type, x: Math.round(+p.x) || 0, y: Math.round(+p.y) || 0, ...(colour.test(p.color) && { color: p.color }),
         ...([5, 6, 9, 12].includes(p.volts) && { volts: p.volts }) }; }),

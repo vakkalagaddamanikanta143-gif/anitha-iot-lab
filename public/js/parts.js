@@ -2,21 +2,73 @@
 (function (root) {
 'use strict';
 const D = n => Array.from({ length:n }, (_, i) => i);
-const uno = () => {
-  const gpio = {}; D(14).forEach(i => gpio['D'+i] = i); D(6).forEach(i => gpio['A'+i] = 14+i); return gpio;
-};
+const seq = (prefix, from, to) => D(Math.abs(to - from) + 1).map(i => prefix + (from + (to > from ? i : -i)));
+/* gpio: pin name -> number used in code. analog: A0..An start at this number. */
+function arduino(name, o) {
+  const gpio = {}, names = {};
+  D(o.digital).forEach(i => gpio['D' + i] = i);
+  D(o.analogs).forEach(i => { gpio['A' + i] = o.a0 + i; names['A' + i] = o.a0 + i; });
+  Object.assign(gpio, o.extra);
+  return { name, family:'arduino', gpio, names, adc:D(o.analogs).map(i => o.a0 + i), adcMax:1023, a0:o.a0, analogs:o.analogs, led:13, ...o };
+}
+/* ESP32 style boards: pin names are G<number> */
+function espBoard(name, o) {
+  const gpio = Object.fromEntries(o.pins.map(i => ['G' + i, i]));
+  const L = o.L, R = o.R || o.pins.filter(i => !L.includes('G' + i)).map(i => 'G' + i).reverse();
+  return { name, family:'esp', esp:true, wifi:true, wide:true, v3:true, gpio, adcMax:4095, names:{}, led:2, ...o, L, R };
+}
+const POWER_PINS = ['5V','3V3','VIN','GND','GND2'];
+const R_UNO = seq('D', 13, 0);
+const uno = (name, look, extra) => arduino(name, { digital:14, analogs:6, a0:14, i2c:[18,19], spi:[13,11,12], look, L:[...POWER_PINS, ...seq('A', 0, 5)], R:R_UNO, ...extra });
+const nanoLike = (name, look, extra) => arduino(name, { digital:14, analogs:8, a0:14, i2c:[18,19], spi:[13,11,12], look, L:[...POWER_PINS, ...seq('A', 0, 7)], R:R_UNO, ...extra });
+const micro = (name, look, extra) => arduino(name, { digital:17, analogs:6, a0:18, i2c:[2,3], spi:[15,16,14], look, L:[...POWER_PINS, ...seq('A', 0, 5)], R:seq('D', 16, 0), ...extra });
+const mega = (name, look, extra) => arduino(name, { digital:54, analogs:16, a0:54, i2c:[20,21], spi:[52,51,50], look,
+  L:[...POWER_PINS, ...seq('A', 0, 15), ...seq('D', 22, 37)], R:[...seq('D', 21, 0), ...seq('D', 38, 53)], ...extra });
+
+const esp8266 = (name, look, L) => ({ name, family:'esp', esp:true, wifi:true, wide:true, v3:true, pwm1023:true, look,
+  gpio:{ D0:16,D1:5,D2:4,D3:0,D4:2,D5:14,D6:12,D7:13,D8:15,RX:3,TX:1,A0:17 }, adc:[17], adcMax:1023, i2c:[4,5], spi:[14,13,12], led:2,
+  names:{ D0:16,D1:5,D2:4,D3:0,D4:2,D5:14,D6:12,D7:13,D8:15,A0:17 }, L, R:['D0','D1','D2','D3','D4','D5','D6','D7','D8'] });
+
+const dev = [2,4,5,12,13,14,15,16,17,18,19,21,22,23,25,26,27,32,33,34,35,36,39];
+const G = list => list.map(i => 'G' + i);
+const classic = { adc:[0,2,4,12,13,14,15,25,26,27,32,33,34,35,36,39], i2c:[21,22], spi:[18,23,19], rx2:16, inputOnly:[34,35,36,39], names:{ A0:36,A3:39,A4:32,A5:33,A6:34,A7:35 } };
+
 const BOARDS = {
-  uno:     { name:'Arduino UNO', color:'#00797f', gpio:uno(), adc:[14,15,16,17,18,19], adcMax:1023, i2c:[18,19], led:13, names:{ A0:14,A1:15,A2:16,A3:17,A4:18,A5:19 },
-             L:['5V','3V3','VIN','GND','GND2','A0','A1','A2','A3','A4','A5'], R:['D13','D12','D11','D10','D9','D8','D7','D6','D5','D4','D3','D2','D1','D0'] },
-  nano:    { name:'Arduino Nano', color:'#1c4f9c', gpio:{ ...uno(), A6:20, A7:21 }, adc:[14,15,16,17,18,19,20,21], adcMax:1023, i2c:[18,19], led:13, names:{ A0:14,A1:15,A2:16,A3:17,A4:18,A5:19,A6:20,A7:21 },
-             L:['5V','3V3','VIN','GND','GND2','A0','A1','A2','A3','A4','A5','A6','A7'], R:['D13','D12','D11','D10','D9','D8','D7','D6','D5','D4','D3','D2','D1','D0'] },
-  nodemcu: { name:'NodeMCU ESP8266', color:'#263238', esp:true, gpio:{ D0:16,D1:5,D2:4,D3:0,D4:2,D5:14,D6:12,D7:13,D8:15,RX:3,TX:1,A0:17 }, adc:[17], adcMax:1023, i2c:[4,5], led:2,
-             names:{ D0:16,D1:5,D2:4,D3:0,D4:2,D5:14,D6:12,D7:13,D8:15,A0:17 },
-             L:['A0','VIN','3V3','GND','GND2','RX','TX'], R:['D0','D1','D2','D3','D4','D5','D6','D7','D8'] },
-  esp32:   { name:'ESP32 DevKit', color:'#222831', esp:true, adcMax:4095, adc:[2,4,12,13,14,15,25,26,27,32,33,34,35,36,39], i2c:[21,22], led:2, names:{ A0:36,A3:39,A4:32,A5:33,A6:34,A7:35 },
-             gpio:Object.fromEntries([2,4,5,12,13,14,15,16,17,18,19,21,22,23,25,26,27,32,33,34,35,36,39].map(i => ['G'+i, i])),
-             L:['VIN','3V3','GND','GND2','G36','G39','G34','G35','G32','G33','G25','G26','G27','G14','G12'], R:['G23','G22','G21','G19','G18','G5','G17','G16','G4','G2','G15','G13'] },
+  uno:uno('Arduino UNO', { pcb:'#00797f', chip:'dip', usb:'b', jack:true }),
+  unor4min:uno('Arduino UNO R4 Minima', { pcb:'#00797f', chip:'qfp', usb:'c', jack:true }, { wide:true }),
+  unor4wifi:uno('Arduino UNO R4 WiFi', { pcb:'#00797f', chip:'qfp', usb:'c', jack:true, matrix:true, module:'ESP32-S3' }, { wide:true, wifi:true }),
+  nano:nanoLike('Arduino Nano', { pcb:'#14539a', chip:'qfp', usb:'mini' }),
+  nanoevery:nanoLike('Arduino Nano Every', { pcb:'#00696f', chip:'qfp', usb:'micro' }),
+  nano33iot:nanoLike('Arduino Nano 33 IoT', { pcb:'#00696f', chip:'qfp', usb:'micro', module:'NINA' }, { wide:true, wifi:true, v3:true }),
+  nanoesp32:arduino('Arduino Nano ESP32', { digital:14, analogs:8, a0:17, i2c:[21,22], spi:[13,11,12], wide:true, wifi:true, v3:true, esp:true, adcMax:4095,
+    look:{ pcb:'#00696f', usb:'c', module:'ESP32-S3' }, L:['VIN','3V3','GND','GND2', ...seq('A', 0, 7)], R:R_UNO }),
+  mega:mega('Arduino Mega 2560', { pcb:'#00797f', chip:'qfp', usb:'b', jack:true }),
+  due:mega('Arduino Due', { pcb:'#10586f', chip:'qfp', usb:'micro', jack:true }, { wide:true, v3:true }),
+  leonardo:micro('Arduino Leonardo', { pcb:'#00797f', chip:'qfp', usb:'micro', jack:true }),
+  micro:micro('Arduino Micro', { pcb:'#14539a', chip:'qfp', usb:'micro' }),
+  promini:nanoLike('Arduino Pro Mini', { pcb:'#14539a', chip:'qfp' }),
+  mkr1010:arduino('Arduino MKR WiFi 1010', { digital:15, analogs:7, a0:15, i2c:[11,12], spi:[9,8,10], led:6, wide:true, wifi:true, v3:true,
+    look:{ pcb:'#00696f', chip:'qfp', usb:'micro', module:'NINA' }, L:['5V','VIN','3V3','GND','GND2', ...seq('A', 0, 6)], R:seq('D', 14, 0) }),
+
+  esp32:espBoard('ESP32 DevKit V1 (30 pin)', { ...classic, pins:dev, look:{ pcb:'#1d2127', usb:'micro', module:'ESP-WROOM-32' },
+    L:['VIN','3V3','GND','GND2', ...G([36,39,34,35,32,33,25,26,27,14,12])], R:G([23,22,21,19,18,5,17,16,4,2,15,13]) }),
+  esp32c38:espBoard('ESP32 DevKitC (38 pin)', { ...classic, pins:[0,1,3, ...dev], look:{ pcb:'#1d2127', usb:'micro', module:'ESP32-WROOM' },
+    L:['5V','3V3','GND','GND2', ...G([36,39,34,35,32,33,25,26,27,14,12,13])], R:G([23,22,1,3,21,19,18,5,17,16,4,0,2,15]) }),
+  esp32cam:espBoard('ESP32-CAM', { ...classic, pins:[0,1,3,2,4,12,13,14,15,16], i2c:[14,15], spi:[14,15,12], led:4, inputOnly:[], names:{},
+    look:{ pcb:'#1d2127', module:'ESP32-S', camera:true }, L:['5V','3V3','GND','GND2', ...G([12,13,15,14,2,4])], R:G([1,3,0,16]) }),
+  esp32s2:espBoard('ESP32-S2 Saola', { pins:[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21], adc:D(20).map(i => i + 1), adcMax:8191, i2c:[8,9], spi:[12,11,13], led:18,
+    look:{ pcb:'#1d2127', usb:'micro', module:'ESP32-S2' }, L:['5V','3V3','GND','GND2', ...G([1,2,3,4,5,6,7,8,9,10])] }),
+  esp32s3:espBoard('ESP32-S3 DevKitC', { pins:[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,35,36,37,38,39,40,41,42,47,48], adc:D(20).map(i => i + 1), i2c:[8,9], spi:[12,11,13], led:48,
+    look:{ pcb:'#1d2127', usb:'c', module:'ESP32-S3' }, L:['5V','3V3','GND','GND2', ...G([4,5,6,7,15,16,17,18,8,3,9,10,11,12,13,14])] }),
+  esp32c3:espBoard('ESP32-C3 DevKitM', { pins:[0,1,2,3,4,5,6,7,8,9,10,18,19,20,21], adc:[0,1,2,3,4,5], i2c:[8,9], spi:[4,6,5], led:8,
+    look:{ pcb:'#1d2127', usb:'micro', module:'ESP32-C3' }, L:['5V','3V3','GND','GND2', ...G([2,3,0,1,10])] }),
+  esp32c6:espBoard('ESP32-C6 DevKitC', { pins:[0,1,2,3,4,5,6,7,8,9,10,11,12,13,15,18,19,20,21,22,23], adc:[0,1,2,3,4,5,6], i2c:[6,7], spi:[21,19,20], led:8,
+    look:{ pcb:'#1d2127', usb:'c', module:'ESP32-C6' }, L:['5V','3V3','GND','GND2', ...G([4,5,6,7,0,1,8,10,11,2,3])] }),
+  nodemcu:esp8266('NodeMCU ESP8266', { pcb:'#1d2127', usb:'micro', module:'ESP-12E' }, ['A0','VIN','3V3','GND','GND2','RX','TX']),
+  d1mini:esp8266('Wemos D1 Mini', { pcb:'#14539a', usb:'micro', module:'ESP-12F' }, ['5V','3V3','GND','GND2','A0','RX','TX']),
 };
+for (const b of Object.values(BOARDS)) b.color = b.look.pcb;
+const SPI_PINS = Object.fromEntries(Object.entries(BOARDS).map(([k, b]) => [k, b.spi]));   // SCK, MOSI, MISO
 
 const slider = (key, label, min, max, value, unit = '', step = 1) => ({ key, label, min, max, value, unit, step });
 const toggle = (key, label) => ({ key, label, toggle:true, value:0 });
@@ -50,6 +102,8 @@ const PARTS = {
   button:{ name:'Push Button', cat:'Basics', L:['1'], R:['2'], inputs:[toggle('on','Pressed')], switch:s => s.on ? [['1','2']] : [] },
   pot:{ name:'10k Potentiometer', cat:'Basics', L:['VCC','OUT','GND'], power:['VCC','GND'], inputs:[slider('pos','Knob',0,100,50,'%')], out:s => ({ OUT:{ an:s.pos/100, dig:s.pos > 50 ? 1 : 0 } }) },
   battery:{ name:'External Supply', cat:'Basics', R:['+','-'], visual:'supply' },
+  powerrail:{ name:'VCC / GND Extension', cat:'Basics', L:['VCCIN','GNDIN'], R:D(8).flatMap(i => ['VCC' + (i + 1), 'GND' + (i + 1)]),
+    links:[['VCCIN', ...D(8).map(i => 'VCC' + (i + 1))], ['GNDIN', ...D(8).map(i => 'GND' + (i + 1))]] },
 
   ultrasonic:{ name:'HC-SR04 Ultrasonic', cat:MOTION, L:['VCC','TRIG','ECHO','GND'], power:['VCC','GND'], inputs:[slider('cm','Distance',2,400,100,'cm')] },
   ir:digitalModule(MOTION,'IR Obstacle Sensor','Object detected', true),
@@ -150,9 +204,6 @@ const PROJECTS = [
 const CATEGORIES = ['Basics', MOTION, WEATHER, GAS, WATER, HEALTH, LIGHT, TOUCH, POWER, 'Outputs', 'Displays'];
 const LED_COLORS = { red:'#ff3b30', green:'#2ee65a', blue:'#2f7bff', yellow:'#ffd60a', orange:'#ff9500', white:'#f4f7ff', pink:'#ff5fa2', purple:'#b35cff' };
 const WIRE_COLORS = { red:'#d50000', black:'#111111', yellow:'#d9a400', green:'#1f8a4c', blue:'#1565c0', orange:'#e0661b', white:'#b8bcc6', purple:'#7b3fa0', brown:'#7a4a28', grey:'#6b7280', pink:'#d6457f' };
-// I2C/SPI style helpers for the board
-const SPI_PINS = { uno:[13,11,12], nano:[13,11,12], nodemcu:[14,13,12], esp32:[18,23,19] };   // SCK, MOSI, MISO
-
 const api = { BOARDS, PARTS, PROJECTS, CATEGORIES, LED_COLORS, WIRE_COLORS, SPI_PINS };
 if (typeof module !== 'undefined') module.exports = api; else root.Catalog = api;
 })(this);

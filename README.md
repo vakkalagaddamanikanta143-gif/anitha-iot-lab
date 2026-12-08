@@ -95,3 +95,15 @@ Not supported: other websites, MQTT, web servers on the board.
 A "Data sent to the cloud" box under the Serial monitor shows each result. ThingSpeak free accounts accept one update per 15 seconds.
 The Blynk library is imitated with Blynk's web API, so the device shows as offline in Blynk although values update.
 Samples: `examples/6_esp32_dht11_thingspeak.ino`, `examples/7_esp32_blynk.ino`.
+
+## Boards
+Arduino: UNO, UNO R4 Minima, UNO R4 WiFi, Nano, Nano Every, Nano 33 IoT, Nano ESP32, Mega 2560, Due, Leonardo, Micro, Pro Mini, MKR WiFi 1010.
+ESP: ESP32 DevKit V1, DevKitC, ESP32-CAM, S2, S3, C3, C6, NodeMCU ESP8266, Wemos D1 Mini.
+The lab imitates pin behaviour and the supported libraries; it does not emulate each chip. The ESP32-CAM camera, UNO R4 LED matrix and
+board-specific libraries (WiFiS3, WiFiNINA, esp_camera) are not simulated. Pin layouts are simplified and may not match a board's physical order.
+
+## Wiring
+**Wire shape** above the canvas switches all wires between 90° bends (default), 45° bends, straight and curved.
+Wires follow the parts when dragged but do not route around other parts; move parts apart for a cleaner drawing.
+**VCC / GND Extension** (under Basics): connect board 5V or 3V3 to VCCIN and GND to GNDIN, then power up to 8 sensors from the VCC and GND pairs.
+One extension carries one voltage, so use a second one for another voltage.

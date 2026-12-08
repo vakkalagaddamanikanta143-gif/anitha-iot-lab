@@ -26,7 +26,7 @@ function create({ clock, transport, wifi, log }) {
   }
   async function send(req, quiet) {
     let res;
-    if (!wifi) res = { code:-1, body:'This board has no Wi-Fi. Use an ESP32 or NodeMCU.' };
+    if (!wifi) res = { code:-1, body:'This board has no Wi-Fi. Use an ESP or Wi-Fi Arduino board.' };
     else if (!known(hostOf(req.url))) res = { code:-1, body:'The lab can send only to ThingSpeak and Blynk.' };
     else try { res = await transport(req); } catch (e) { res = { code:-1, body:e.message }; }
     if (!quiet || res.code !== 200) log(describe(req, res));
@@ -68,7 +68,7 @@ function create({ clock, transport, wifi, log }) {
   }
   /* raw "GET /path HTTP/1.1" sketches */
   function socket(o, m, a, printed) {
-    if (m === 'connect') { o.host = String(a[0]); o.out = ''; o.in = ''; o.open = wifi && known(o.host); if (!o.open) log(`${o.host}: cannot connect. Only ThingSpeak and Blynk work, on ESP32 or NodeMCU.`); return o.open ? 1 : 0; }
+    if (m === 'connect') { o.host = String(a[0]); o.out = ''; o.in = ''; o.open = wifi && known(o.host); if (!o.open) log(`${o.host}: cannot connect. Only ThingSpeak and Blynk work, on a board with Wi-Fi.`); return o.open ? 1 : 0; }
     if (m === 'print' || m === 'println' || m === 'write') { if (o.open) o.out = (o.out + printed() + (m === 'println' ? '\n' : '')).slice(0, 4000); return null; }
     if (['setInsecure','setTimeout','flush'].includes(m)) return null;
     if (m === 'connected') return o.open || o.in ? 1 : 0;
@@ -109,7 +109,7 @@ function create({ clock, transport, wifi, log }) {
       blynk.token = String(a[0]); blynk.connected = wifi;
       const server = a[m === 'begin' ? 3 : 1];
       if (typeof server === 'string' && known(server)) blynk.host = server;
-      log(wifi ? 'Blynk: ready' : 'Blynk: this board has no Wi-Fi. Use an ESP32 or NodeMCU.');
+      log(wifi ? 'Blynk: ready' : 'Blynk: this board has no Wi-Fi. Use an ESP or Wi-Fi Arduino board.');
       return handlers.has('BLYNK_CONNECTED') ? { calls:[{ name:'BLYNK_CONNECTED' }] } : null;
     }
     if (m === 'connect') return 1;

@@ -166,3 +166,5 @@ footer a[href^=mailto]{font-size:.86rem}
 .stage{height:60vh}
 .scene.tap{cursor:pointer}
 .scene{touch-action:none}
+.art{touch-action:none}
+.wire{fill:none;stroke-linejoin:round;stroke-linecap:round}

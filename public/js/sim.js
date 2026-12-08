@@ -96,7 +96,7 @@ function createCircuit(design) {
       for (const [k, v] of drive) { const n = g.net(k); if (v > 0) n.gpioHi = Math.max(n.gpioHi, v); else n.gpioLo = true; }
       dynamic = next;
       if (pass === 2) {
-        const vref = B && B.esp ? 3.3 : 5;
+        const vref = B && B.v3 ? 3.3 : 5;
         for (const p of parts) {
           const d = PARTS[p.type]; if (!d || !d.out || !view.get(p.id).powered) continue;
           for (const [pin, sig] of Object.entries(d.out(state.get(p.id), vref))) {
@@ -178,15 +178,15 @@ function createCircuit(design) {
 
   const cloudLog = [];
   let transport = async () => ({ code:-1, body:'No internet connection here.' }), library = null;
-  const net = () => library ||= Cloud.create({ clock:() => clock(), wifi:!!B?.esp, transport:req => transport(req),
+  const net = () => library ||= Cloud.create({ clock:() => clock(), wifi:!!B?.wifi, transport:req => transport(req),
     log:line => { cloudLog.push(line); if (cloudLog.length > 30) cloudLog.shift(); } });
 
   const hw = {
     now:() => clock(),
-    pinMode(g, m) { if (!boardKey(g)) return; if (B.esp && board.type === 'esp32' && m === 1 && [34,35,36,39].includes(g)) warnings.add(`GPIO${g} is input only on ESP32.`); modes.set(g, m); dirty(); },
+    pinMode(g, m) { if (!boardKey(g)) return; if (m === 1 && B.inputOnly?.includes(g)) warnings.add(`GPIO${g} is input only on ESP32.`); modes.set(g, m); dirty(); },
     digitalWrite(g, v) { if (!boardKey(g)) return; if (modes.get(g) !== 1) { warnings.add(`Set pinMode(${gpioName(g)}, OUTPUT) before digitalWrite.`); return; }
       if (v) trig.set(g, true); outs.set(g, v); tones.delete(g); dirty(); },
-    analogWrite(g, v) { if (!boardKey(g)) return; modes.set(g, 1); const max = board.type === 'nodemcu' && v > 255 ? 1023 : 255; if (v) trig.set(g, true); outs.set(g, Math.min(1, Math.max(0, v / max))); dirty(); },
+    analogWrite(g, v) { if (!boardKey(g)) return; modes.set(g, 1); const max = B.pwm1023 && v > 255 ? 1023 : 255; if (v) trig.set(g, true); outs.set(g, Math.min(1, Math.max(0, v / max))); dirty(); },
     tone(g, f) { if (!boardKey(g)) return; modes.set(g, 1); if (f > 0) tones.set(g, f); else { tones.delete(g); outs.set(g, 0); } dirty(); },
     digitalRead(g) {
       const k = boardKey(g); if (!k) return 0;
@@ -199,7 +199,7 @@ function createCircuit(design) {
     },
     analogRead(pin) {
       if (!B) return 0;
-      const g = (board.type === 'uno' || board.type === 'nano') && pin < 8 ? 14 + pin : pin;
+      const g = B.a0 !== undefined && pin < B.analogs ? B.a0 + pin : pin;   // analogRead(0) means A0
       const k = boardKey(g); if (!k) return 0;
       if (!B.adc.includes(g)) { warnings.add(`${gpioName(g)} is not an analog input.`); return 0; }
       const n = solve().net(k);
@@ -250,7 +250,7 @@ function createCircuit(design) {
     create(cls, args) {
       const o = { cls, args, x:0, y:0 };
       if (cls === 'SoftwareSerial') o.rx = args[0];
-      if (cls === 'Serial2') o.rx = board && board.type === 'esp32' ? 16 : undefined;
+      if (cls === 'Serial2') o.rx = B?.rx2;
       if (cls === 'Adafruit_SSD1306') { o.cols = 21; o.rows = blank(21, 8); }
       else { o.cols = 16; o.rows = blank(16, 2); if (cls === 'LiquidCrystal_I2C') { o.cols = args[1] === 20 ? 20 : 16; o.rows = blank(o.cols, args[2] === 4 ? 4 : 2); } }
       return o;
@@ -452,7 +452,7 @@ function createRunner(code, design, options = {}) {
   if (!code || !code.trim()) throw new Sketch.SketchError('Upload your .ino code first.');
   const program = Sketch.parse(code);
   const B = circuit.B;
-  const machine = Sketch.createMachine(program, circuit.hw, { esp:!!B.esp, led:B.led, pins:B.names });
+  const machine = Sketch.createMachine(program, circuit.hw, { esp:!!B.wide, led:B.led, pins:B.names });
   let time = 1, wake = 0, setup = false, loops = 0, error = null, waiting = false, reply;   // like real boards, millis() is never 0 after boot
   circuit.setClock(() => time);
   return {

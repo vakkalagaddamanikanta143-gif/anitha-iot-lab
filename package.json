@@ -2,6 +2,6 @@
   "name": "anitha-iot-lab",
   "version": "1.0.0",
   "private": true,
-  "scripts": { "dev": "node dev.js", "test": "node tests/sim.test.js && node tests/sensors.test.js && node tests/api.test.js && node tests/cloud.test.js" },
+  "scripts": { "dev": "node dev.js", "test": "node tests/sim.test.js && node tests/sensors.test.js && node tests/api.test.js && node tests/cloud.test.js && node tests/boards.test.js && node tests/wires.test.js" },
   "engines": { "node": ">=18" }
 }
