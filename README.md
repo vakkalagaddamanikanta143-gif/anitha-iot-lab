@@ -8,15 +8,18 @@
 ## Deploy on Vercel
 1. Unzip, push the folder to a GitHub repository, then Vercel > Add New > Project > Import.
    Framework preset: Other. No build command.
-2. Project > Storage (Marketplace) > add **Upstash Redis** and connect it to this project.
-   This adds KV_REST_API_URL and KV_REST_API_TOKEN (or UPSTASH_REDIS_REST_URL / _TOKEN).
-3. Project > Settings > Environment Variables:
-   | Name            | Value |
-   |-----------------|-------|
-   | SESSION_SECRET  | any long random text, 16+ characters |
-   | ADMIN_PASSWORD  | your admin password |
-   | JUDGE_PASSWORD  | password shared with judges |
-   | EVENT_CODE      | optional: only people with this code can register |
+2. Create a project at supabase.com. Open **SQL Editor**, paste all of `supabase-setup.sql` and click **Run**.
+3. In Vercel > Settings > Environment Variables add:
+   | Name                | Value |
+   |---------------------|-------|
+   | SUPABASE_URL        | your Supabase project URL, https://xxxx.supabase.co |
+   | SUPABASE_SECRET_KEY | Supabase secret key (sb_secret_...). Never put it in GitHub or the browser |
+   | SESSION_SECRET      | any long random text, 16+ characters |
+   | ADMIN_PASSWORD      | your admin password |
+   | JUDGE_PASSWORD      | password shared with judges |
+   | EVENT_CODE          | optional: only people with this code can register |
+
+   A free Supabase project can pause when unused. Open it and test the site before the event.
 4. Redeploy.
 
 Check Vercel's plan terms: the free Hobby plan is meant for non-commercial use.
