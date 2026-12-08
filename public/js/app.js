@@ -47,7 +47,7 @@ function nav() {
   const link = (href, label) => h('a', { href, 'aria-current':page === href ? 'page' : null }, label);
   const n = document.getElementById('nav');
   n.replaceChildren(link('#home', 'Home'));
-  if (!session) n.append(link('#register', 'Register team'), link('#login', 'Team login'), link('#judgelogin', 'Judge login'), link('#staff', 'Admin'));
+  if (!session) n.append(link('#register', 'Register team'), link('#login', 'Team login'), link('#judgeregister', 'Judge register'), link('#judgelogin', 'Judge login'), link('#staff', 'Admin'));
   else {
     n.append(isStaff() ? link('#judge', session.role === 'admin' ? 'Admin panel' : 'Judge panel') : link('#projects', 'My projects'),
       h('span', { class:'who' }, isStaff() ? `Signed in as ${session.name} (${session.role})` : `Batch ${session.batch}, room ${session.room}`),
@@ -91,7 +91,8 @@ function home() {
         h('p', {}, 'Wire a circuit, upload your Arduino code and watch your project work. Organised by Anitha Technologies & Services, Vijayawada.'),
         h('div', { class:'actions' },
           h('a', { class:'btn primary', href:session ? (isStaff() ? '#judge' : '#projects') : '#register' }, session ? 'Open my workspace' : 'Register your team'),
-          !session && h('a', { class:'btn', href:'#login' }, 'Team login'))),
+          !session && h('a', { class:'btn', href:'#login' }, 'Team login'),
+          !session && h('a', { class:'btn', href:'#judgeregister' }, 'Register as judge'))),
       figure()),
     h('div', { class:'accred' }, ['MSME', 'National Career Service', 'ISO 9001:2015 Certified', 'Startup India'].map(b => h('span', {}, b))),
     h('div', { class:'wrap' }, h('div', { class:'section', style:'border:0' },
