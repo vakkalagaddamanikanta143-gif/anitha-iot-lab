@@ -87,3 +87,11 @@ Select the **External Supply** part to choose 5, 6, 9 or 12 V. Sample code: `exa
 | Fan -, Pump - | Supply - |
 | DHT11 VCC, DATA, GND | UNO 5V, D2, GND |
 | Soil VCC, AO, GND | UNO 5V, A0, GND |
+
+## ThingSpeak and Blynk
+On ESP32 and NodeMCU, a running sketch really sends data. Requests go through the lab server, which reaches only ThingSpeak and Blynk.
+Supported: `HTTPClient`, `WiFiClient`, `ThingSpeak` library, `Blynk.virtualWrite`, `BLYNK_WRITE`, `BlynkTimer`.
+Not supported: other websites, MQTT, web servers on the board.
+A "Data sent to the cloud" box under the Serial monitor shows each result. ThingSpeak free accounts accept one update per 15 seconds.
+The Blynk library is imitated with Blynk's web API, so the device shows as offline in Blynk although values update.
+Samples: `examples/6_esp32_dht11_thingspeak.ino`, `examples/7_esp32_blynk.ino`.

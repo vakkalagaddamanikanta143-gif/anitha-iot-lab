@@ -23,6 +23,18 @@ const status = async (code, body, token) => assert.strictEqual((await call(body,
   await ok({ action: 'approve', type: 'team', id: 'A1', approved: true }, admin);
   await ok({ action: 'approve', type: 'judge', id: 'judge1', approved: true }, admin);
   const t = (await ok(teamLogin)).token, j = (await ok(judgeLogin)).token;
+
+  // internet relay: teams only, and only ThingSpeak or Blynk
+  const realFetch = global.fetch, asked = [];
+  global.fetch = async url => { asked.push(url); return { status: 200, text: async () => '5' }; };
+  assert.strictEqual((await ok({ action: 'iot', url: 'http://api.thingspeak.com/update?api_key=K&field1=1' }, t)).body, '5');
+  await ok({ action: 'iot', url: 'https://blynk.cloud/external/api/update?token=x&v0=1' }, t);
+  for (const url of ['https://example.com/', 'https://api.thingspeak.com.evil.com/update', 'https://evilblynk.cloud/external/api/get', 'https://api.thingspeak.com:8080/update',
+    'https://x@169.254.169.254/', 'https://api.thingspeak.com@127.0.0.1/update', 'https://api.thingspeak.com/channels/1/../../users', 'file:///etc/passwd'])
+    await status(400, { action: 'iot', url }, t);
+  for (const who of [j, undefined]) await status(401, { action: 'iot', url: 'https://api.thingspeak.com/update' }, who);
+  assert.deepStrictEqual(asked, ['https://api.thingspeak.com/update?api_key=K&field1=1', 'https://blynk.cloud/external/api/update?token=x&v0=1']);
+  global.fetch = realFetch;
   for (const action of ['approve', 'remove', 'reset']) for (const who of [t, j, undefined]) await status(401, { action, type: 'team', id: 'A1', password: 'newpass12' }, who);
 
   const save = { action: 'save', projectId: 'blink', title: 'B', code: 'x', fileName: 'a.ino', simPassed: true, submit: true,

@@ -9,8 +9,8 @@ const TYPES = new Set(['void','int','long','short','float','double','bool','bool
 const QUALS = new Set(['const','static','volatile','constexpr','PROGMEM','IRAM_ATTR','ICACHE_RAM_ATTR']);
 const CLASSES = new Set(['DHT','Servo','LiquidCrystal','LiquidCrystal_I2C','Adafruit_SSD1306','NewPing','WiFiClient','WiFiServer',
   'MPU6050','Adafruit_ADXL345_Unified','TinyGPSPlus','SoftwareSerial','OneWire','DallasTemperature','Adafruit_BMP280','Adafruit_MLX90614',
-  'MAX30105','PulseOximeter','HX711','Adafruit_Fingerprint','MFRC522']);
-const BUILTIN = ['Serial','Wire','WiFi','SPI','Serial2'];
+  'MAX30105','PulseOximeter','HX711','Adafruit_Fingerprint','MFRC522','HTTPClient','WiFiClientSecure','BlynkTimer','SimpleTimer']);
+const BUILTIN = ['Serial','Wire','WiFi','SPI','Serial2','ThingSpeak','Blynk'];
 const PUNCT = ['<<=','>>=','...','++','--','->','::','<<','>>','<=','>=','==','!=','&&','||','+=','-=','*=','/=','%=','&=','|=','^=',
   '{','}','(',')','[',']',';',',','.','+','-','*','/','%','<','>','=','!','&','|','^','~','?',':'];
 const ESC = { n:'\n', t:'\t', r:'\r', '0':'\0', '\\':'\\', '"':'"', "'":"'" };
@@ -200,6 +200,15 @@ function parse(src) {
   const globals = [], funcs = new Map();
   while (peek().k !== 'eof') {
     if (eat(';')) continue;
+    if (is('BLYNK_WRITE') || is('BLYNK_CONNECTED')) {
+      const line = peek().line, kind = next().v; need('(');
+      let name = kind, params = [];
+      if (kind === 'BLYNK_WRITE') { const pin = /^V?(\d{1,3})$/.exec(String(next().v)); if (!pin) throw new SketchError('use BLYNK_WRITE(V1)', line);
+        name = 'BLYNK_WRITE_' + +pin[1]; params = [{ name:'param', type:'BlynkParam' }]; }
+      need(')'); if (!is('{')) need('{');
+      funcs.set(name, { name, type:'void', params, body:statement(), line });
+      continue;
+    }
     if (!typeStart()) throw new SketchError(`unknown type or statement "${peek().v}" outside a function`, peek().line);
     const ty = type(), line = peek().line, name = ident();
     if (is('(') && !CLASSES.has(ty.base)) {
@@ -249,6 +258,9 @@ function createMachine(program, hw, opts = {}) {
     DEC:10, HEX:16, BIN:2, CHANGE:1, FALLING:2, RISING:3, SERIAL_8N1:0, I2C_SPEED_STANDARD:100000, I2C_SPEED_FAST:400000,
     FINGERPRINT_OK:0, FINGERPRINT_NOFINGER:2, FINGERPRINT_NOTFOUND:9, FINGERPRINT_NOMATCH:8, WHITE:1, BLACK:0, SSD1306_WHITE:1, SSD1306_BLACK:0, SSD1306_SWITCHCAPVCC:2, WL_CONNECTED:3, LED_BUILTIN:opts.led ?? 13 }, opts.pins || {})).map(([k,v]) => [k, INT(v)]));
   consts.set('PI', FLOAT(Math.PI)); consts.set('NAN', FLOAT(NaN));
+  for (const [k, v] of [['WIFI_STA', 1], ['WIFI_AP', 2], ['WIFI_AP_STA', 3], ['HTTP_CODE_OK', 200]]) consts.set(k, INT(v));
+  for (let i = 0; i < 128; i++) consts.set('V' + i, INT(i));
+  const handlers = new Set([...program.funcs.keys()].filter(k => k.startsWith('BLYNK_'))), timers = new Map();
 
   function lookup(scope, name, line) {
     for (let s = scope; s; s = s.up) { const b = s.vars.get(name); if (b) return b; }
@@ -424,8 +436,42 @@ function createMachine(program, hw, opts = {}) {
     throw new SketchError(`function "${name}()" is not supported by the simulator`, e.line);
   }
 
+  /* BlynkTimer / SimpleTimer: run the sketch's own functions at intervals */
+  function* timer(o, e, scope) {
+    const list = timers.get(o.v) || timers.set(o.v, []).get(o.v);
+    if (e.m === 'setInterval' || e.m === 'setTimeout') {
+      const [every, fn] = e.args;
+      if (fn?.n !== 'name' || !program.funcs.has(fn.name) || list.length >= 16) throw new SketchError('use timer.setInterval(2000L, yourFunction)', e.line);
+      const ms = Math.max(10, num(yield* ev(every, scope)));
+      list.push({ ms, name:fn.name, due:hw.now() + ms, once:e.m === 'setTimeout' });
+      return INT(list.length - 1);
+    }
+    if (e.m !== 'run') throw new SketchError(`timer.${e.m}() is not supported`, e.line);
+    for (const t of list) {
+      if (t.done || hw.now() < t.due) continue;
+      t.due = hw.now() + t.ms; t.done = t.once;
+      yield* call({ name:t.name, args:[], line:e.line }, null);
+    }
+    return VOID;
+  }
+  function format(a, line) {
+    let i = 1;
+    return limit(text(a[0] || STR('')).replace(/%([-0]*)(\d*)(?:\.(\d+))?(?:l|h)*([diufFscxX%])/g, (all, flags, width, precision, type) => {
+      if (type === '%') return '%';
+      const v = a[i++]; if (!v) throw new SketchError('printf() is missing a value', line);
+      let s = /[fF]/.test(type) ? num(v).toFixed(Math.min(10, precision === undefined ? 6 : +precision))
+        : type === 's' ? text(v) : type === 'c' ? String.fromCharCode(num(v))
+        : /[xX]/.test(type) ? (num(v) >>> 0).toString(16) : String(Math.trunc(num(v)));
+      if (type === 'X') s = s.toUpperCase();
+      const w = Math.min(40, +width || 0);
+      return flags.includes('-') ? s.padEnd(w) : s.padStart(w, flags.includes('0') ? '0' : ' ');
+    }));
+  }
+
   function* method(e, scope) {
-    const b = lookup(scope, e.obj, e.line), o = b.val, a = yield* evAll(e.args, scope), m = e.m;
+    const b = lookup(scope, e.obj, e.line), o = b.val;
+    if (o.t === 'object' && /^(BlynkTimer|SimpleTimer)$/.test(o.v.cls)) return yield* timer(o, e, scope);
+    const a = yield* evAll(e.args, scope), m = e.m;
     const n = i => a[i] ? num(a[i]) : 0;
     const printed = () => a[0] ? text(a[0], a[1] ? num(a[1]) : undefined) : '';
     if (o.t === 'String') {
@@ -436,6 +482,7 @@ function createMachine(program, hw, opts = {}) {
         case 'substring': return STR(s.substring(n(0), a[1] ? n(1) : s.length)); case 'equals': return BOOL(s === arg());
         case 'equalsIgnoreCase': return BOOL(s.toLowerCase() === arg().toLowerCase()); case 'startsWith': return BOOL(s.startsWith(arg()));
         case 'endsWith': return BOOL(s.endsWith(arg()));
+        case 'c_str': return o;
         case 'trim': b.val = STR(s.trim()); return VOID; case 'toUpperCase': b.val = STR(s.toUpperCase()); return VOID; case 'toLowerCase': b.val = STR(s.toLowerCase()); return VOID;
       }
       throw new SketchError(`String.${m}() is not supported`, e.line);
@@ -446,6 +493,7 @@ function createMachine(program, hw, opts = {}) {
         case 'begin': case 'flush': case 'setTimeout': return VOID;
         case 'print': hw.serial(printed()); return VOID;
         case 'println': hw.serial(printed() + '\n'); return VOID;
+        case 'printf': hw.serial(format(a, e.line)); return VOID;
         case 'available': return INT(hw.serialAvailable());
         case 'read': return INT(hw.serialRead());
         case 'readString': return STR(hw.serialReadString());
@@ -454,7 +502,17 @@ function createMachine(program, hw, opts = {}) {
       }
       throw new SketchError(`Serial.${m}() is not supported`, e.line);
     }
-    const r = hw.method(o.v, m, a.map(x => x.t === 'String' ? x.v : x.v), printed);
+    let r = hw.method(o.v, m, a.map(x => x.v), printed, handlers);
+    if (r && r.net) r = r.done(yield { net:r.net });        // wait for the internet reply
+    if (r && r.calls) {                                       // BLYNK_WRITE / BLYNK_CONNECTED
+      for (const c of r.calls) {
+        if (!program.funcs.has(c.name)) continue;
+        const fn = program.funcs.get(c.name), inner = { vars:new Map(), up:null };
+        if (fn.params.length) inner.vars.set('param', { type:'object', val:V('object', { cls:'BlynkParam', value:c.value }) });
+        yield* exec(fn.body, inner);
+      }
+      return VOID;
+    }
     if (r === undefined) throw new SketchError(`${o.v.cls}.${m}() is not supported by the simulator`, e.line);
     if (r === null) return VOID;
     return typeof r === 'string' ? STR(r) : typeof r === 'object' ? FLOAT(r.float) : INT(r);

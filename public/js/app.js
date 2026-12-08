@@ -243,6 +243,7 @@ async function lab(projectId, review) {
   const scenes = new Map();      // part id -> scene group, refreshed on its own timer
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const checks = h('div'), controls = h('div', { class:'readings' }), serial = h('pre', { class:'serial' }), status = h('span', { class:'tag' }, 'Stopped');
+  const cloudText = h('pre', { class:'serial cloud' }), cloudBox = h('div', { hidden:true }, h('h4', {}, 'Data sent to the cloud'), cloudText);
   const submitBtn = h('button', { class:'primary', onclick:() => save(true) }, 'Submit project');
   const fileLabel = h('div', { class:'msg' });
   const editor = h('textarea', { class:'code', spellcheck:'false', 'aria-label':'Arduino code', placeholder:'Upload your .ino file above. You can edit it here afterwards.', readonly:!!review || !fileName,
@@ -434,11 +435,27 @@ async function lab(projectId, review) {
     if (on && !osc && audio) { osc = audio.createOscillator(); const gain = audio.createGain(); gain.gain.value = 0.04; osc.frequency.value = 880; osc.connect(gain).connect(audio.destination); osc.start(); }
     if (!on && osc) { osc.stop(); osc = null; }
   }
+  /* sends a sketch's request through the lab server, at most about once a second each */
+  let queue = 0;
+  async function transport(req) {
+    if (review) return { code:-1, body:'Data is not sent while a judge reviews a project.' };
+    const now = Date.now(), at = Math.max(now, queue);
+    queue = at + 400;
+    if (at - now > 5000) return { code:-1, body:'Too many requests. Add a delay in your code.' };
+    if (at > now) await new Promise(done => setTimeout(done, at - now));
+    return call('iot', req);
+  }
+  function drawCloud(lines) {
+    cloudBox.hidden = !lines.length;
+    const text = lines.join('\n');
+    if (cloudText.textContent !== text) { cloudText.textContent = text; cloudText.scrollTop = cloudText.scrollHeight; }
+  }
   function run() {
     stop();
     if (!fileName) return toast('Upload your .ino code first. It is mandatory.');
-    try { runner = Sim.createRunner(code, design); } catch (e) { toast(e.message); status.textContent = 'Error'; checks.dataset.key = ''; drawChecks(); checks.prepend(h('div', { class:'msg bad' }, e.message)); return; }
+    try { runner = Sim.createRunner(code, design, { transport }); } catch (e) { toast(e.message); status.textContent = 'Error'; checks.dataset.key = ''; drawChecks(); checks.prepend(h('div', { class:'msg bad' }, e.message)); return; }
     applyInputs(runner.circuit);
+    queue = 0; drawCloud([]);
     try { audio ||= new AudioContext(); audio.resume(); } catch { audio = null; }
     status.textContent = 'Running'; started = performance.now();
     const tick = now => {
@@ -448,6 +465,7 @@ async function lab(projectId, review) {
         lastDraw = now;
         draw(); drawChecks();
         const text = runner.circuit.serial();
+        drawCloud(runner.circuit.cloudLog);
         if (serial.textContent !== text) { serial.textContent = text; serial.scrollTop = serial.scrollHeight; }
         beep(design.parts.some(p => p.type === 'buzzer' && runner.circuit.view.get(p.id).level > 0));
         if (runner.passed && !passed()) { passedFor = signature(); changed(); }
@@ -502,7 +520,7 @@ async function lab(projectId, review) {
   const side = h('div', { class:'panel side' },
     review && review.form,
     h('h4', {}, 'Arduino code'), !review && upload, fileLabel, editor,
-    h('h4', {}, 'Serial monitor'), serial, serialInput,
+    h('h4', {}, 'Serial monitor'), serial, serialInput, cloudBox,
     h('h4', {}, 'Checks'), checks);
 
   if (review && src.serial) serial.textContent = src.serial;

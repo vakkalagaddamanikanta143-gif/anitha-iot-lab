@@ -64,6 +64,20 @@ function cleanDesign(d) {
   };
 }
 
+// Internet requests from a running sketch. Only these services can be reached.
+const IOT_PATHS = {
+  thingspeak: /^\/(update(\.json)?|channels\/\d{1,12}\/(feeds(\/last)?|fields\/[1-8](\/last)?)(\.(json|txt|csv))?)$/,
+  blynk: /^\/external\/api\/(update|get|batch\/update|logEvent|isHardwareConnected)$/,
+};
+function iotTarget(raw) {
+  let url;
+  try { url = new URL(String(raw).slice(0, 1500)); } catch { throw new Fail(400, 'Invalid address.'); }
+  const service = url.hostname === 'api.thingspeak.com' ? 'thingspeak' : /^([a-z0-9]{2,6}\.)?blynk\.cloud$/.test(url.hostname) ? 'blynk' : null;
+  must(service && /^https?:$/.test(url.protocol) && !url.port && !url.username && !url.password, 'The lab can send only to ThingSpeak and Blynk.');
+  must(IOT_PATHS[service].test(url.pathname), 'This ThingSpeak or Blynk address is not supported.');
+  return `https://${url.hostname}${url.pathname}${url.search}`;
+}
+
 const routes = {
   async register({ body, ip }) {
     await throttle('reg:' + ip, 200);   // a whole college lab can share one IP
@@ -104,6 +118,17 @@ const routes = {
     await throttle('staff:' + ip, 15);
     must(process.env.ADMIN_PASSWORD && same(String(body.password || ''), process.env.ADMIN_PASSWORD), 'Wrong password.', 401);
     return { token: token({ role: 'admin', name: 'Admin' }), role: 'admin', name: 'Admin', id: 'admin' };
+  },
+  async iot({ user, body }) {
+    must(user?.role === 'team', 'Login as a team to send data.', 401);
+    const url = iotTarget(body.url), post = body.method === 'POST';
+    await throttle('iot:' + user.batch, 1500);
+    const type = body.type === 'application/json' ? 'application/json' : 'application/x-www-form-urlencoded';
+    try {
+      const r = await fetch(url, { method: post ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
+        ...(post && { headers: { 'Content-Type': type }, body: String(body.body || '').slice(0, 2000) }) });
+      return { code: r.status, body: (await r.text()).slice(0, 4000) };
+    } catch { return { code: -1, body: 'The service did not answer. Try again.' }; }
   },
   async projects({ user }) {
     must(user?.role === 'team', 'Login as a team.', 401);

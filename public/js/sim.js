@@ -4,6 +4,7 @@
 const isNode = typeof module !== 'undefined';
 const { BOARDS, PARTS, SPI_PINS } = isNode ? require('./parts.js') : root.Catalog;
 const Sketch = isNode ? require('./interpreter.js') : root.Sketch;
+const Cloud = isNode ? require('./cloud.js') : root.Cloud;
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 const pinsOf = p => {
@@ -175,6 +176,11 @@ function createCircuit(design) {
     }
   }
 
+  const cloudLog = [];
+  let transport = async () => ({ code:-1, body:'No internet connection here.' }), library = null;
+  const net = () => library ||= Cloud.create({ clock:() => clock(), wifi:!!B?.esp, transport:req => transport(req),
+    log:line => { cloudLog.push(line); if (cloudLog.length > 30) cloudLog.shift(); } });
+
   const hw = {
     now:() => clock(),
     pinMode(g, m) { if (!boardKey(g)) return; if (B.esp && board.type === 'esp32' && m === 1 && [34,35,36,39].includes(g)) warnings.add(`GPIO${g} is input only on ESP32.`); modes.set(g, m); dirty(); },
@@ -254,7 +260,8 @@ function createCircuit(design) {
       if (o.cls === 'MFRC522') { if (name === 'uid.size') return 4; if (name === 'uid.uidByte') return o.uid || [0, 0, 0, 0]; }
       return undefined;
     },
-    method(o, m, a, printed) {
+    method(o, m, a, printed, handlers) {
+      if (Cloud.CLASSES.includes(o.cls)) return net().method(o, m, a, printed, handlers);
       if (o.cls === 'SPI') return ['begin','setClockDivider'].includes(m) ? null : undefined;
       if (o.cls === 'SoftwareSerial' || o.cls === 'Serial2') {
         if (m === 'begin') { if (o.cls === 'Serial2' && a.length >= 4) o.rx = a[2]; return null; }
@@ -432,19 +439,21 @@ function createCircuit(design) {
     state, setInput(id, k, v) { state.get(id)[k] = v; dirty(); },
     refresh:() => { solve(); return view; },
     serial:() => serialOut, send(s) { serialIn += s; }, setClock(fn) { clock = fn; },
+    cloudLog, setTransport(fn) { transport = fn; },
   };
 }
 
 /* Runs a sketch on a circuit. Call step(nowMs) repeatedly (the browser does this every frame). */
-function createRunner(code, design) {
+function createRunner(code, design, options = {}) {
   const circuit = createCircuit(design);
+  if (options.transport) circuit.setTransport(options.transport);
   const { errors } = circuit.staticCheck();
   if (errors.length) throw new Sketch.SketchError(errors[0]);
   if (!code || !code.trim()) throw new Sketch.SketchError('Upload your .ino code first.');
   const program = Sketch.parse(code);
   const B = circuit.B;
   const machine = Sketch.createMachine(program, circuit.hw, { esp:!!B.esp, led:B.led, pins:B.names });
-  let time = 0, wake = 0, setup = false, loops = 0, error = null;
+  let time = 1, wake = 0, setup = false, loops = 0, error = null, waiting = false, reply;   // like real boards, millis() is never 0 after boot
   circuit.setClock(() => time);
   return {
     circuit,
@@ -453,10 +462,16 @@ function createRunner(code, design) {
     step(now) {
       if (error) return;
       time = Math.max(time, now);
-      if (time < wake) return;
+      if (waiting || time < wake) return;
       try {
         for (let slice = 0; slice < 300; slice++) {
-          const r = machine.next().value;
+          const r = machine.next(reply).value;
+          reply = undefined;
+          if (r.net) {            // pause the sketch until the server answers
+            waiting = true;
+            r.net().then(res => { reply = res; waiting = false; });
+            break;
+          }
           if (r.setupDone) setup = true;
           if (r.loopDone) { loops++; time += 0.01; if (slice > 100) break; }
           if (r.sleep !== undefined) {
