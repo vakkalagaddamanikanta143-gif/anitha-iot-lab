@@ -7,7 +7,10 @@ class SketchError extends Error { constructor(m, line) { super(line ? `Line ${li
 const TYPES = new Set(['void','int','long','short','float','double','bool','boolean','char','byte','word','String',
   'unsigned','signed','size_t','uint8_t','uint16_t','uint32_t','int8_t','int16_t','int32_t']);
 const QUALS = new Set(['const','static','volatile','constexpr','PROGMEM','IRAM_ATTR','ICACHE_RAM_ATTR']);
-const CLASSES = new Set(['DHT','Servo','LiquidCrystal','LiquidCrystal_I2C','Adafruit_SSD1306','NewPing','WiFiClient','WiFiServer']);
+const CLASSES = new Set(['DHT','Servo','LiquidCrystal','LiquidCrystal_I2C','Adafruit_SSD1306','NewPing','WiFiClient','WiFiServer',
+  'MPU6050','Adafruit_ADXL345_Unified','TinyGPSPlus','SoftwareSerial','OneWire','DallasTemperature','Adafruit_BMP280','Adafruit_MLX90614',
+  'MAX30105','PulseOximeter','HX711','Adafruit_Fingerprint','MFRC522']);
+const BUILTIN = ['Serial','Wire','WiFi','SPI','Serial2'];
 const PUNCT = ['<<=','>>=','...','++','--','->','::','<<','>>','<=','>=','==','!=','&&','||','+=','-=','*=','/=','%=','&=','|=','^=',
   '{','}','(',')','[',']',';',',','.','+','-','*','/','%','<','>','=','!','&','|','^','~','?',':'];
 const ESC = { n:'\n', t:'\t', r:'\r', '0':'\0', '\\':'\\', '"':'"', "'":"'" };
@@ -53,7 +56,7 @@ function preprocess(src) {
     const out = [];
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i], mac = t.k === 'id' && macros.get(t.v);
-      if (++count > 200000) throw new SketchError('sketch is too large', t.line);
+      if (++count > 600000) throw new SketchError('sketch is too large', t.line);
       if (!mac || seen.has(t.v)) { out.push(t); continue; }
       let body = mac.body;
       if (mac.params) {
@@ -107,7 +110,10 @@ function parse(src) {
       const line = peek().line; if (name === undefined) { while (eat('*')) {} name = ident(); }
       const d = { n:'var', name, type:t.base, isConst:t.isConst, dims:[], init:null, args:null, line };
       while (eat('[')) { d.dims.push(is(']') ? null : expr()); need(']'); }
-      if (eat('=')) d.init = initializer();
+      if (eat('=')) {
+        d.init = initializer();
+        if (CLASSES.has(t.base) && d.init.n === 'call' && d.init.name === t.base) { d.args = d.init.args; d.init = null; }
+      }
       else if (CLASSES.has(t.base) && eat('(')) { d.args = []; while (!eat(')')) { d.args.push(assign()); if (!is(')')) need(','); } }
       decls.push(d); name = undefined;
     } while (eat(','));
@@ -167,8 +173,9 @@ function parse(src) {
       const line = peek().line;
       if (eat('[')) { const i = expr(); need(']'); e = { n:'index', a:e, i, line }; }
       else if (eat('(')) { if (e.n !== 'name') throw new SketchError('this cannot be called like a function', line); e = { n:'call', name:e.name, args:args(), line }; }
-      else if (eat('.')) { const m = ident(); if (e.n !== 'name') throw new SketchError('chained "." calls are not supported', line);
-        if (eat('(')) e = { n:'method', obj:e.name, m, args:args(), line }; else throw new SketchError(`"${e.name}.${m}" is not supported`, line); }
+      else if (eat('.')) { let m = ident(); if (e.n !== 'name') throw new SketchError('chained "." calls are not supported', line);
+        while (eat('.')) m += '.' + ident();
+        e = eat('(') ? { n:'method', obj:e.name, m, args:args(), line } : { n:'prop', obj:e.name, p:m, line }; }
       else if (is('++') || is('--')) e = { n:'post', op:next().v, a:e, line };
       else return e;
     }
@@ -183,7 +190,7 @@ function parse(src) {
       if (t.v === 'true' || t.v === 'false') return { n:'lit', t:'bool', v:t.v === 'true' ? 1 : 0, line:t.line };
       if (t.v === 'sizeof') { need('('); const a = typeStart() ? (type(), null) : expr(); need(')'); return { n:'sizeof', a, line:t.line }; }
       if (t.v === 'F' && is('(')) { next(); const e = expr(); need(')'); return e; }
-      if (TYPES.has(t.v) && eat('(')) { const a = expr(); need(')'); return { n:'cast', type:t.v, a, line:t.line }; }
+      if (TYPES.has(t.v) && eat('(')) { const a = assign(), fmt = eat(',') ? assign() : null; need(')'); return { n:'cast', type:t.v, a, fmt, line:t.line }; }
       if (eat('::')) return { n:'name', name:ident(), line:t.line };
       return { n:'name', name:t.v, line:t.line };
     }
@@ -224,7 +231,8 @@ const limit = s => { if (s.length > 5000) throw new SketchError('text value grew
 
 function createMachine(program, hw, opts = {}) {
   const wide = !!opts.esp, globals = new Map();
-  let steps = 0, depth = 0, cells = 0;
+  let steps = 0, depth = 0, cells = 0, inIsr = false;
+  const builtins = new Map(), isrs = new Map();
   const fits = { byte:[8,false], uint8_t:[8,false], int8_t:[8,true], char:[8,true], uint16_t:[16,false], word:[16,false], uint:[wide?32:16,false],
     int:[wide?32:16,true], int16_t:[16,true], short:[16,true], ushort:[16,false], long:[32,true], int32_t:[32,true], ulong:[32,false], uint32_t:[32,false], size_t:[32,false] };
   function coerce(type, x) {
@@ -238,14 +246,15 @@ function createMachine(program, hw, opts = {}) {
     return V(type === 'char' ? 'char' : type === 'ulong' || type === 'uint32_t' ? 'ulong' : 'int', v);
   }
   const consts = new Map(Object.entries(Object.assign({ HIGH:1, LOW:0, INPUT:0, OUTPUT:1, INPUT_PULLUP:2, INPUT_PULLDOWN:3, DHT11:11, DHT22:22,
-    DEC:10, HEX:16, BIN:2, WHITE:1, BLACK:0, SSD1306_WHITE:1, SSD1306_BLACK:0, SSD1306_SWITCHCAPVCC:2, WL_CONNECTED:3, LED_BUILTIN:opts.led ?? 13 }, opts.pins || {})).map(([k,v]) => [k, INT(v)]));
+    DEC:10, HEX:16, BIN:2, CHANGE:1, FALLING:2, RISING:3, SERIAL_8N1:0, I2C_SPEED_STANDARD:100000, I2C_SPEED_FAST:400000,
+    FINGERPRINT_OK:0, FINGERPRINT_NOFINGER:2, FINGERPRINT_NOTFOUND:9, FINGERPRINT_NOMATCH:8, WHITE:1, BLACK:0, SSD1306_WHITE:1, SSD1306_BLACK:0, SSD1306_SWITCHCAPVCC:2, WL_CONNECTED:3, LED_BUILTIN:opts.led ?? 13 }, opts.pins || {})).map(([k,v]) => [k, INT(v)]));
   consts.set('PI', FLOAT(Math.PI)); consts.set('NAN', FLOAT(NaN));
 
   function lookup(scope, name, line) {
     for (let s = scope; s; s = s.up) { const b = s.vars.get(name); if (b) return b; }
     const g = globals.get(name); if (g) return g;
     if (consts.has(name)) return { type:'const', val:consts.get(name), isConst:true };
-    if (['Serial','Wire','WiFi'].includes(name)) return { type:'obj', val:V('object', { cls:name }) };
+    if (BUILTIN.includes(name)) { if (!builtins.has(name)) builtins.set(name, { type:'obj', val:V('object', name === 'Serial2' ? hw.create(name, []) : { cls:name }) }); return builtins.get(name); }
     throw new SketchError(`"${name}" was not declared`, line);
   }
   function* makeArray(type, dims, init, scope, line) {
@@ -265,7 +274,7 @@ function createMachine(program, hw, opts = {}) {
     for (const d of node.decls) {
       let val;
       if (CLASSES.has(d.type)) {
-        const a = []; for (const e of d.args || []) a.push(num(yield* ev(e, scope)));
+        const a = []; for (const e of d.args || []) { const v = yield* ev(e, scope); a.push(v.t === 'object' ? v.v : num(v)); }
         val = V('object', hw.create(d.type, a));
       } else if (d.dims.length) {
         if (d.type === 'char' && d.dims.length === 1 && (!d.init || d.init.n !== 'list')) { val = d.init ? coerce('String', yield* ev(d.init, scope)) : STR(''); target.set(d.name, { type:'String', val }); continue; }
@@ -337,7 +346,12 @@ function createMachine(program, hw, opts = {}) {
       }
       case 'cond': return truthy(yield* ev(e.c, scope)) ? yield* ev(e.a, scope) : yield* ev(e.b, scope);
       case 'comma': yield* ev(e.a, scope); return yield* ev(e.b, scope);
-      case 'cast': return coerce(e.type, yield* ev(e.a, scope));
+      case 'cast': { const v = yield* ev(e.a, scope); if (e.fmt) { const f = num(yield* ev(e.fmt, scope)); return STR(text(v, f)); } return coerce(e.type, v); }
+      case 'prop': {
+        const o = lookup(scope, e.obj, e.line).val, r = o.t === 'object' ? hw.prop(o.v, e.p) : undefined;
+        if (r === undefined) throw new SketchError(`"${e.obj}.${e.p}" is not supported`, e.line);
+        return Array.isArray(r) ? V('array', r.map(INT)) : INT(r);
+      }
       case 'sizeof': { if (!e.a) return INT(wide ? 4 : 2); const a = yield* ev(e.a, scope);
         if (a.t === 'array') return INT(a.v.length * (a.v[0]?.t === 'int' ? (wide ? 4 : 2) : 1));
         return INT(a.t === 'String' ? a.v.length + 1 : a.t === 'int' ? (wide ? 4 : 2) : a.t === 'char' ? 1 : 4); }
@@ -349,7 +363,25 @@ function createMachine(program, hw, opts = {}) {
   }
   function* evAll(list, scope) { const out = []; for (const a of list) out.push(yield* ev(a, scope)); return out; }
 
+  /* runs interrupt functions for pulses that arrived since the last check */
+  function* service() {
+    if (inIsr) return;
+    inIsr = true;
+    for (const [pin, isr] of isrs) {
+      const n = Math.min(hw.edges(pin, isr.mode), 500);
+      for (let i = 0; i < n; i++) yield* call({ name:isr.name, args:[], line:0 }, null);
+    }
+    inIsr = false;
+  }
+
   function* call(e, scope) {
+    if (e.name === 'attachInterrupt') {
+      const [where, fnArg, mode] = e.args;
+      if (!where || fnArg?.n !== 'name' || !program.funcs.has(fnArg.name)) throw new SketchError('use attachInterrupt(digitalPinToInterrupt(pin), yourFunction, RISING)', e.line);
+      const pin = num(yield* ev(where, scope)), m = mode ? num(yield* ev(mode, scope)) : 3;
+      isrs.set(pin, { name:fnArg.name, mode:m }); hw.edges(pin, m);
+      return VOID;
+    }
     const fn = program.funcs.get(e.name);
     if (fn) {
       const a = yield* evAll(e.args, scope);
@@ -368,7 +400,7 @@ function createMachine(program, hw, opts = {}) {
       case 'analogRead': return INT(hw.analogRead(n(0)));
       case 'analogWrite': case 'ledcWrite': hw.analogWrite(n(0), n(1)); return VOID;
       case 'ledcSetup': case 'ledcAttachPin': case 'ledcAttach': case 'analogReadResolution': case 'randomSeed': case 'yield': case 'noInterrupts': case 'interrupts': return VOID;
-      case 'delay': yield { sleep: Math.max(0, n(0)) }; return VOID;
+      case 'delay': yield { sleep: Math.max(0, n(0)) }; if (isrs.size) yield* service(); return VOID;
       case 'delayMicroseconds': yield { sleep: Math.max(0, n(0)) / 1000 }; return VOID;
       case 'millis': return V('ulong', Math.floor(hw.now()));
       case 'micros': return V('ulong', Math.floor(hw.now() * 1000) >>> 0);
@@ -386,7 +418,8 @@ function createMachine(program, hw, opts = {}) {
       case 'random': { const lo = a.length > 1 ? n(0) : 0, hi = a.length > 1 ? n(1) : n(0); return INT(Math.floor(lo + Math.random() * Math.max(0, hi - lo))); }
       case 'isnan': return BOOL(Number.isNaN(n(0)));
       case 'digitalPinToInterrupt': return INT(n(0));
-      case 'attachInterrupt': throw new SketchError('interrupts are not supported; read the pin inside loop()', e.line);
+      case 'detachInterrupt': isrs.delete(n(0)); return VOID;
+      case 'checkForBeat': return BOOL(hw.beat());
     }
     throw new SketchError(`function "${name}()" is not supported by the simulator`, e.line);
   }
@@ -468,7 +501,7 @@ function createMachine(program, hw, opts = {}) {
     for (const g of program.globals) yield* declare(g, top, globals);
     yield* call({ name:'setup', args:[], line:0 }, top);
     yield { setupDone:true };
-    for (;;) { yield* call({ name:'loop', args:[], line:0 }, top); yield { loopDone:true }; }
+    for (;;) { yield* call({ name:'loop', args:[], line:0 }, top); if (isrs.size) yield* service(); yield { loopDone:true }; }
   })();
 }
 

@@ -2,7 +2,7 @@
 (function (root) {
 'use strict';
 const isNode = typeof module !== 'undefined';
-const { BOARDS, PARTS } = isNode ? require('./parts.js') : root.Catalog;
+const { BOARDS, PARTS, SPI_PINS } = isNode ? require('./parts.js') : root.Catalog;
 const Sketch = isNode ? require('./interpreter.js') : root.Sketch;
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -23,6 +23,19 @@ function createCircuit(design) {
   const key = (id, pin) => id + '.' + pin;
   let cache = null, serialOut = '', serialIn = '', clock = () => 0;
   const dirty = () => { cache = null; };
+  const edgeMemo = new Map(), beats = { last:0 };
+  let samples = 0;
+  const live = v => typeof v === 'function' ? v(clock() + samples * 0.1) : v;   // time-varying signals
+  const clamp = v => Math.min(1, Math.max(0, v));
+  const powered = type => { solve(); return byType(type).find(p => view.get(p.id).powered) || null; };
+  const wiredTo = (p, pin, gpio) => { const k = boardKey(gpio); return !!k && solve().net(key(p.id, pin)) === solve().net(k); };
+  const need = (p, what) => { if (!p) warnings.add(what); return p; };
+  const onI2c = type => need(byType(type).find(i2cOk), `${PARTS[type].name}: wire SDA to ${gpioName(B.i2c[0])}, SCL to ${gpioName(B.i2c[1])}, and power it.`);
+  const onData = (type, gpio) => { const p = findOn(type, 'DATA', gpio); return p && view.get(p.id).powered ? p : need(null, `${PARTS[type].name}: check DATA pin and power wiring.`); };
+  /* serial modules: TX of the module must reach the RX pin given in the code */
+  const serialDevice = (type, port) => port && port.rx !== undefined ? byType(type).find(p => wiredTo(p, 'TX', port.rx) && view.get(p.id).powered) || null : null;
+  const spiOk = (p, ss, rst) => { const [sck, mosi, miso] = SPI_PINS[board.type]; solve();
+    return view.get(p.id).powered && wiredTo(p, 'SCK', sck) && wiredTo(p, 'MOSI', mosi) && wiredTo(p, 'MISO', miso) && wiredTo(p, 'SDA', ss) && wiredTo(p, 'RST', rst); };
 
   const gpioName = gpio => B && Object.keys(B.gpio).find(k => B.gpio[k] === gpio);
   const boardKey = gpio => { const n = gpioName(gpio); if (!n) { warnings.add(`Pin ${gpio} does not exist on ${B.name}`); return null; } return key(board.id, n); };
@@ -39,7 +52,7 @@ function createCircuit(design) {
     }
     for (const [a, b] of dynamic) join(a, b);
     const nets = new Map();
-    const net = k => { const r = find(k); if (!nets.has(r)) nets.set(r, { gnd:false, supply:0, gpioHi:0, gpioLo:false, an:null, dig:null }); return nets.get(r); };
+    const net = k => { const r = find(k); if (!nets.has(r)) nets.set(r, { gnd:false, supply:0, gpioHi:0, gpioLo:false, an:null, dig:null, hz:0 }); return nets.get(r); };
     if (board) {
       for (const pin of pinsOf(board)) {
         const k = key(board.id, pin);
@@ -50,7 +63,7 @@ function createCircuit(design) {
           if (modes.get(g) === 1) { const v = tones.get(g) ? 0.5 : outs.get(g) || 0; if (v > 0) net(k).gpioHi = Math.max(net(k).gpioHi, v); else net(k).gpioLo = true; } }
       }
     }
-    for (const p of byType('battery')) { net(key(p.id, '+')).supply = 9; net(key(p.id, '-')).gnd = true; }
+    for (const p of byType('battery')) { net(key(p.id, '+')).supply = p.volts || 12; net(key(p.id, '-')).gnd = true; }
     return { net };
   }
   const high = n => n.supply ? 1 : n.gpioHi;
@@ -87,8 +100,9 @@ function createCircuit(design) {
           const d = PARTS[p.type]; if (!d || !d.out || !view.get(p.id).powered) continue;
           for (const [pin, sig] of Object.entries(d.out(state.get(p.id), vref))) {
             const n = g.net(key(p.id, pin));
-            if (sig.an !== undefined) n.an = Math.min(1, Math.max(0, sig.an));
+            if (sig.an !== undefined) n.an = sig.an;
             if (sig.dig !== undefined) n.dig = sig.dig;
+            if (sig.hz !== undefined) n.hz = sig.hz;
           }
         }
       }
@@ -104,6 +118,7 @@ function createCircuit(design) {
       if (p.type === 'led') v.level = across(p, 'A', 'K');
       if (p.type === 'rgb') v.rgb = ['R','G','B'].map(c => across(p, c, 'GND'));
       if (p.type === 'buzzer' || p.type === 'pump' || p.type === 'fan') v.level = across(p, '+', '-');
+      if (p.type === 'pump' || p.type === 'fan') v.volts = v.level > 0 ? n(p, '+').supply : 0;
       if (p.type === 'bulb') v.level = across(p, 'L', 'N');
       if (p.type === 'motor') v.level = across(p, 'A', 'B') - across(p, 'B', 'A');
     }
@@ -122,6 +137,8 @@ function createCircuit(design) {
       if (own(BOARDS, p.type) || p.type === 'breadboard') continue;
       const d = PARTS[p.type];
       if (!wired.has(p.id)) { notes.push(`${d.name} is not wired.`); continue; }
+      if (board && (p.type === 'fan' || p.type === 'pump') && pinsOf(board).some(pin => !pin.startsWith('GND') && g.net(key(board.id, pin)) === g.net(key(p.id, '+'))))
+        notes.push(`${d.name}: do not power it from the board. Use External Supply + to relay COM, then relay NO to ${d.name} +.`);
       if (d.power) { const [v, gnd] = d.power;
         if (!low(g.net(key(p.id, gnd))) || (v && !high(g.net(key(p.id, v))))) notes.push(`${d.name}: check ${[v, gnd].filter(Boolean).join(' and ')} power wiring.`); }
     }
@@ -169,7 +186,7 @@ function createCircuit(design) {
       const k = boardKey(g); if (!k) return 0;
       if (modes.get(g) === 1) return outs.get(g) > 0 ? 1 : 0;
       const n = solve().net(k);
-      if (n.dig !== null) return n.dig;
+      if (n.dig !== null) return live(n.dig) ? 1 : 0;
       if (n.gnd || n.gpioLo) return 0;
       if (high(n)) return 1;
       return modes.get(g) === 2 ? 1 : 0;
@@ -180,10 +197,39 @@ function createCircuit(design) {
       const k = boardKey(g); if (!k) return 0;
       if (!B.adc.includes(g)) { warnings.add(`${gpioName(g)} is not an analog input.`); return 0; }
       const n = solve().net(k);
-      const level = n.an !== null ? n.an : n.dig !== null ? n.dig : n.gnd ? 0 : high(n) ? 1 : 0;
+      samples++;
+      const level = n.an !== null ? clamp(live(n.an)) : n.dig !== null ? (live(n.dig) ? 1 : 0) : n.gnd ? 0 : high(n) ? 1 : 0;
       return Math.round(level * B.adcMax);
     },
+    /* number of interrupt edges on a pin since the previous call */
+    edges(g, mode) {
+      const k = boardKey(g); if (!k) return 0;
+      const n = solve().net(k), now = clock(), memo = edgeMemo.get(g), level = hw.digitalRead(g);
+      if (n.hz) {
+        const before = memo || { time:now, part:0 }, total = before.part + (now - before.time) * n.hz / 1000;
+        edgeMemo.set(g, { time:now, part:total % 1, level });
+        return Math.floor(total) * (mode === 1 ? 2 : 1);
+      }
+      edgeMemo.set(g, { time:now, part:0, level });
+      if (!memo || memo.level === level) return 0;
+      return mode === 1 || (mode === 3 && level) || (mode === 2 && !level) ? 1 : 0;
+    },
+    beat() {
+      const p = powered('max30102'); if (!p) return 0;
+      const s = state.get(p.id), gap = 60000 / s.bpm;
+      if (!s.on || clock() - beats.last < gap) return 0;
+      beats.last = clock() - beats.last > 2 * gap ? clock() : beats.last + gap;
+      return 1;
+    },
     pulseIn(g) {
+      const c = findOn('tcs3200', 'OUT', g);
+      if (c && view.get(c.id).powered) {
+        const s = state.get(c.id), s2 = high(solve().net(key(c.id, 'S2'))) > 0, s3 = high(solve().net(key(c.id, 'S3'))) > 0;
+        const value = !s2 && !s3 ? s.r : s2 && s3 ? s.g : !s2 && s3 ? s.b : Math.max(s.r, s.g, s.b);
+        return Math.round(275 - value * 250 / 255);   // brighter colour = shorter pulse
+      }
+      const f = findOn('flow', 'OUT', g);
+      if (f && view.get(f.id).powered) { const hz = state.get(f.id).lpm * 7.5; return hz ? 500000 / hz : 0; }
       const p = findOn('ultrasonic', 'ECHO', g);
       if (!p || !view.get(p.id).powered) { warnings.add('Ultrasonic: check ECHO pin and power wiring.'); return 0; }
       const net = solve().net(key(p.id, 'TRIG'));
@@ -197,11 +243,137 @@ function createCircuit(design) {
     serialReadString(end) { const i = end ? serialIn.indexOf(end) : -1; const s = i < 0 ? serialIn : serialIn.slice(0, i); serialIn = i < 0 ? '' : serialIn.slice(i + 1); return s; },
     create(cls, args) {
       const o = { cls, args, x:0, y:0 };
+      if (cls === 'SoftwareSerial') o.rx = args[0];
+      if (cls === 'Serial2') o.rx = board && board.type === 'esp32' ? 16 : undefined;
       if (cls === 'Adafruit_SSD1306') { o.cols = 21; o.rows = blank(21, 8); }
       else { o.cols = 16; o.rows = blank(16, 2); if (cls === 'LiquidCrystal_I2C') { o.cols = args[1] === 20 ? 20 : 16; o.rows = blank(o.cols, args[2] === 4 ? 4 : 2); } }
       return o;
     },
+    prop(o, name) {
+      if (o.cls === 'Adafruit_Fingerprint') { if (name === 'fingerID') return o.fingerID || 0; if (name === 'confidence') return o.confidence || 0; }
+      if (o.cls === 'MFRC522') { if (name === 'uid.size') return 4; if (name === 'uid.uidByte') return o.uid || [0, 0, 0, 0]; }
+      return undefined;
+    },
     method(o, m, a, printed) {
+      if (o.cls === 'SPI') return ['begin','setClockDivider'].includes(m) ? null : undefined;
+      if (o.cls === 'SoftwareSerial' || o.cls === 'Serial2') {
+        if (m === 'begin') { if (o.cls === 'Serial2' && a.length >= 4) o.rx = a[2]; return null; }
+        if (['listen','print','println','write','flush'].includes(m)) return null;
+        const gps = serialDevice('gps', o);
+        if (gps && clock() - (o.burst ?? -1000) >= 1000) { o.burst = clock(); o.pending = 8; }
+        if (m === 'available') return gps ? o.pending || 0 : 0;
+        if (m === 'read') { if (!gps || !o.pending) return -1; o.pending--; return 36; }
+        return undefined;
+      }
+      if (o.cls === 'TinyGPSPlus') {
+        if (m === 'encode') { if (a[0] === 36) o.fix = true; return 1; }
+        const p = o.fix ? powered('gps') : null, s = p && state.get(p.id);
+        if (m === 'location.isValid' || m === 'location.isUpdated') return s ? 1 : 0;
+        const values = { 'location.lat':s?.lat, 'location.lng':s?.lng, 'speed.kmph':s?.kmph, 'altitude.meters':s ? 23 : 0 };
+        if (own(values, m)) return { float:values[m] || 0 };
+        if (m === 'satellites.value') return s ? 8 : 0;
+        return undefined;
+      }
+      if (o.cls === 'OneWire') return undefined;
+      if (o.cls === 'DallasTemperature') {
+        if (m === 'begin' || m === 'requestTemperatures') return null;
+        if (m === 'getTempCByIndex' || m === 'getTempFByIndex') {
+          const p = onData('ds18b20', o.args[0]?.args?.[0]);
+          const c = p ? state.get(p.id).t : -127;
+          return { float:m === 'getTempFByIndex' ? c * 9 / 5 + 32 : c };
+        }
+        return undefined;
+      }
+      if (o.cls === 'Adafruit_BMP280') {
+        const p = onI2c('bmp280'), s = p && state.get(p.id);
+        if (m === 'begin') return p ? 1 : 0;
+        if (m === 'readTemperature') return { float:s ? s.t : NaN };
+        if (m === 'readPressure') return { float:s ? s.hpa * 100 : NaN };
+        if (m === 'readAltitude') return { float:s ? 44330 * (1 - (s.hpa / (a[0] || 1013.25)) ** 0.1903) : NaN };
+        return undefined;
+      }
+      if (o.cls === 'Adafruit_MLX90614') {
+        const p = onI2c('mlx90614'), s = p && state.get(p.id);
+        if (m === 'begin') return p ? 1 : 0;
+        const c = m.startsWith('readObjectTemp') ? s?.obj : m.startsWith('readAmbientTemp') ? s?.amb : undefined;
+        if (!/^read(Object|Ambient)Temp[CF]$/.test(m)) return undefined;
+        return { float:s ? (m.endsWith('F') ? c * 9 / 5 + 32 : c) : NaN };
+      }
+      if (o.cls === 'MPU6050') {
+        if (['initialize','update','calcOffsets','calcGyroOffsets','setAccelerometerRange','setGyroRange'].includes(m)) { onI2c('mpu6050'); return null; }
+        const p = onI2c('mpu6050');
+        if (m === 'begin') return p ? 0 : 1;
+        if (m === 'testConnection') return p ? 1 : 0;
+        const s = p ? state.get(p.id) : { ax:0, ay:0, gz:0 };
+        const x = Math.sin(s.ax * Math.PI / 180), y = Math.sin(s.ay * Math.PI / 180), z = p ? Math.sqrt(Math.max(0, 1 - x * x - y * y)) : 0;
+        const raw = { getAccelerationX:x * 16384, getAccelerationY:y * 16384, getAccelerationZ:z * 16384, getRotationX:0, getRotationY:0, getRotationZ:s.gz * 131 };
+        if (own(raw, m)) return Math.round(raw[m]);
+        const unit = { getAccX:x, getAccY:y, getAccZ:z, getGyroX:0, getGyroY:0, getGyroZ:s.gz, getAngleX:s.ax, getAngleY:s.ay, getAngleZ:0, getTemp:28 };
+        return own(unit, m) ? { float:unit[m] } : undefined;
+      }
+      if (o.cls === 'Adafruit_ADXL345_Unified') {
+        const p = onI2c('adxl345');
+        if (m === 'begin') return p ? 1 : 0;
+        if (m === 'setRange' || m === 'setDataRate') return null;
+        const s = p ? state.get(p.id) : null;
+        const x = s ? Math.sin(s.ax * Math.PI / 180) : 0, y = s ? Math.sin(s.ay * Math.PI / 180) : 0, z = s ? Math.sqrt(Math.max(0, 1 - x * x - y * y)) : 0;
+        const raw = { getX:x, getY:y, getZ:z };
+        return own(raw, m) ? Math.round(raw[m] * 256) : undefined;
+      }
+      if (o.cls === 'MAX30105' || o.cls === 'PulseOximeter') {
+        const p = onI2c('max30102'), s = p && state.get(p.id);
+        if (m === 'begin') return p ? 1 : 0;
+        if (['setup','update','setPulseAmplitudeRed','setPulseAmplitudeGreen','setPulseAmplitudeIR','setIRLedCurrent'].includes(m)) return null;
+        if (m === 'getIR') return s && s.on ? 110000 : 800;
+        if (m === 'getRed') return s && s.on ? 90000 : 700;
+        if (m === 'getHeartRate') return { float:s && s.on ? s.bpm : 0 };
+        if (m === 'getSpO2') return s && s.on ? s.spo2 : 0;
+        return undefined;
+      }
+      if (o.cls === 'HX711') {
+        if (m === 'begin') { o.dt = a[0]; o.sck = a[1]; return null; }
+        const p = o.dt === undefined ? null : findOn('hx711', 'DT', o.dt);
+        const ok = p && view.get(p.id).powered && wiredTo(p, 'SCK', o.sck);
+        if (!ok) warnings.add('HX711: call begin(DT, SCK) and check those wires and power.');
+        const raw = ok ? Math.round(8000 + state.get(p.id).g * 420) : 0;
+        if (m === 'set_scale') { o.scale = a[0] || 1; return null; }
+        if (m === 'tare') { o.offset = raw; return null; }
+        if (m === 'set_offset') { o.offset = a[0]; return null; }
+        if (m === 'power_down' || m === 'power_up') return null;
+        if (m === 'is_ready') return ok ? 1 : 0;
+        if (m === 'read' || m === 'read_average') return raw;
+        if (m === 'get_value') return { float:raw - (o.offset || 0) };
+        if (m === 'get_units') return { float:ok ? (raw - (o.offset || 0)) / (o.scale || 1) : 0 };
+        return undefined;
+      }
+      if (o.cls === 'Adafruit_Fingerprint') {
+        const p = need(serialDevice('fingerprint', o.args[0]), 'Fingerprint: wire its TX to the RX pin of your SoftwareSerial / Serial2, and power it.');
+        const s = p && state.get(p.id);
+        if (m === 'begin') return null;
+        if (m === 'verifyPassword') return p ? 1 : 0;
+        if (m === 'getImage') return s && s.on ? 0 : 2;
+        if (m === 'image2Tz') return s ? 0 : 2;
+        if (m === 'fingerSearch' || m === 'fingerFastSearch') {
+          if (!s || !s.known) return 9;
+          o.fingerID = s.id; o.confidence = 120; return 0;
+        }
+        return undefined;
+      }
+      if (o.cls === 'MFRC522') {
+        const p = need(byType('rfid').find(q => spiOk(q, o.args[0], o.args[1])), 'RC522: check SDA(SS), RST, SCK, MOSI, MISO and 3.3V wiring.');
+        const s = p && state.get(p.id);
+        if (['PCD_Init','PICC_HaltA','PCD_StopCrypto1','PCD_DumpVersionToSerial'].includes(m)) return null;
+        if (m === 'PICC_IsNewCardPresent') {
+          if (!s || !s.on) { o.seen = 0; return 0; }
+          if (o.seen === s.card) return 0;
+          o.seen = s.card; return 1;
+        }
+        if (m === 'PICC_ReadCardSerial') {
+          if (!s || !s.on) return 0;
+          o.uid = [[0xDE,0xAD,0xBE,0xEF], [0x12,0x34,0x56,0x78], [0xA1,0xB2,0xC3,0xD4]][s.card - 1]; return 1;
+        }
+        return undefined;
+      }
       if (o.cls === 'WiFi') {
         if (['begin','mode','disconnect','softAP'].includes(m)) return null;
         if (m === 'status') return 3;
@@ -212,8 +384,8 @@ function createCircuit(design) {
       if (o.cls === 'DHT') {
         if (m === 'begin') return null;
         if (m === 'readTemperature' || m === 'readHumidity') {
-          const p = findOn('dht11', 'DATA', o.args[0]);
-          if (!p || !view.get(p.id).powered) { warnings.add('DHT11: check DATA pin and power wiring.'); return { float:NaN }; }
+          const p = findOn('dht11', 'DATA', o.args[0]) || findOn('dht22', 'DATA', o.args[0]);
+          if (!p || !view.get(p.id).powered) { warnings.add('DHT: check DATA pin and power wiring.'); return { float:NaN }; }
           const s = state.get(p.id);
           return { float: m === 'readHumidity' ? s.h : a[0] ? s.t * 9 / 5 + 32 : s.t };
         }

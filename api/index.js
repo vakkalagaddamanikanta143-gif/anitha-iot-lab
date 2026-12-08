@@ -14,12 +14,36 @@ function verify(t) {
   return p.exp > Date.now() ? p : null;
 }
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
+const credentials = pw => { const salt = crypto.randomBytes(16).toString('hex'); return { salt, pw: hash(pw, salt) }; };
+const matches = (account, pw) => !!account && same(hash(String(pw || '').slice(0, 100), account.salt), account.pw);
 
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const must = (ok, msg, status = 400) => { if (!ok) throw new Fail(status, msg); };
 const clean = (v, max = 60) => String(v ?? '').trim().slice(0, max);
 const batchId = v => { const b = clean(v, 20).toUpperCase(); must(/^[A-Z0-9_-]{2,20}$/.test(b), 'Batch number: 2-20 letters, digits, - or _.'); return b; };
 const json = s => (s ? JSON.parse(s) : null);
+
+const userName = v => { const u = clean(v, 20).toLowerCase(); must(/^[a-z][a-z0-9_-]{2,19}$/.test(u), 'Username: 3-20 letters, digits, - or _, starting with a letter.'); return u; };
+
+// Checked on every request, so deleting or blocking an account takes effect at once.
+async function current(t) {
+  if (!t || t.role === 'admin') return t;
+  const team = t.role === 'team';
+  const account = json(await store.hget(team ? 'teams' : 'judges', team ? t.batch : t.username));
+  if (!account || account.status !== 'approved' || account.created !== t.c) return null;
+  return team ? t : { ...t, name: account.name };
+}
+const isStaff = user => user?.role === 'admin' || user?.role === 'judge';
+const adminOnly = user => must(user?.role === 'admin', 'Admin login required.', 401);
+function target(body) {
+  must(body.type === 'team' || body.type === 'judge', 'Unknown account type.');
+  return body.type === 'team' ? { key: 'teams', id: batchId(body.id) } : { key: 'judges', id: userName(body.id) };
+}
+
+async function visibleTeam(user, batch) {
+  const team = json(await store.hget('teams', batch));
+  must(team && (user.role === 'admin' || team.status === 'approved'), 'Team not found.', 404);
+}
 
 async function throttle(key, max) {
   const n = await store.incr('rl:' + key, 600);
@@ -29,11 +53,14 @@ async function throttle(key, max) {
 function cleanDesign(d) {
   must(d && Array.isArray(d.parts) && Array.isArray(d.wires), 'Invalid design.');
   must(d.parts.length <= 60 && d.wires.length <= 200, 'Design is too large.');
+  const colour = /^(red|green|blue|yellow|orange|white|pink|purple|black|brown|grey)$/;
   const id = /^[a-z0-9]{1,20}$/i, pin = /^[a-z0-9]{1,20}\.[A-Za-z0-9+\-]{1,8}$/i;
   return {
     parts: d.parts.map(p => { must(id.test(p.id) && id.test(p.type), 'Invalid component.');
-      return { id: p.id, type: p.type, x: Math.round(+p.x) || 0, y: Math.round(+p.y) || 0 }; }),
-    wires: d.wires.map(w => { must(Array.isArray(w) && w.length === 2 && w.every(k => pin.test(k)), 'Invalid wire.'); return [w[0], w[1]]; }),
+      return { id: p.id, type: p.type, x: Math.round(+p.x) || 0, y: Math.round(+p.y) || 0, ...(colour.test(p.color) && { color: p.color }),
+        ...([5, 6, 9, 12].includes(p.volts) && { volts: p.volts }) }; }),
+    wires: d.wires.map(w => { must(Array.isArray(w) && w.length >= 2 && w.length <= 3 && pin.test(w[0]) && pin.test(w[1]), 'Invalid wire.');
+      return colour.test(w[2]) ? [w[0], w[1], w[2]] : [w[0], w[1]]; }),
   };
 }
 
@@ -44,27 +71,39 @@ const routes = {
     must(lead && room, 'Team lead name and room number are required.');
     must(pw.length >= 6 && pw.length <= 100, 'Password must be at least 6 characters.');
     if (process.env.EVENT_CODE) must(same(clean(body.eventCode), process.env.EVENT_CODE), 'Wrong event code. Ask the organiser.', 403);
-    const salt = crypto.randomBytes(16).toString('hex');
-    const team = { batch, lead, room, college: clean(body.college, 80), members: clean(body.members, 200), salt, pw: hash(pw, salt), created: Date.now() };
+    const team = { batch, lead, room, college: clean(body.college, 80), members: clean(body.members, 200), ...credentials(pw), status: 'pending', created: Date.now() };
     must(await store.hsetnx('teams', batch, JSON.stringify(team)), 'This batch number is already registered.', 409);
-    return { token: token({ role: 'team', batch }), role: 'team', batch, lead, room };
+    return { pending: true };
   },
   async login({ body, ip }) {
     const batch = batchId(body.batch);
     await throttle(`login:${ip}:${batch}`, 15);
     const team = json(await store.hget('teams', batch));
-    must(team && same(hash(String(body.password || '').slice(0, 100), team.salt), team.pw), 'Wrong batch number or password.', 401);
-    return { token: token({ role: 'team', batch }), role: 'team', batch, lead: team.lead, room: team.room };
+    must(matches(team, body.password), 'Wrong batch number or password.', 401);
+    must(team.status === 'approved', 'Your account is waiting for admin approval.', 403);
+    return { token: token({ role: 'team', batch, c: team.created }), role: 'team', batch, lead: team.lead, room: team.room };
+  },
+  async judgeRegister({ body, ip }) {
+    await throttle('jreg:' + ip, 30);
+    const username = userName(body.username), name = clean(body.name, 40), pw = String(body.password || '');
+    must(name, 'Enter your full name.');
+    must(pw.length >= 8 && pw.length <= 100, 'Password must be at least 8 characters.');
+    const judge = { username, name, ...credentials(pw), status: 'pending', created: Date.now() };
+    must(await store.hsetnx('judges', username, JSON.stringify(judge)), 'This username is already taken.', 409);
+    return { pending: true };
+  },
+  async judgeLogin({ body, ip }) {
+    const username = userName(body.username);
+    await throttle(`jlogin:${ip}:${username}`, 15);
+    const judge = json(await store.hget('judges', username));
+    must(matches(judge, body.password), 'Wrong username or password.', 401);
+    must(judge.status === 'approved', 'Your judge account is waiting for admin approval.', 403);
+    return { token: token({ role: 'judge', username, name: judge.name, c: judge.created }), role: 'judge', name: judge.name, id: 'judge:' + username };
   },
   async staff({ body, ip }) {
-    await throttle('staff:' + ip, 40);
-    const pw = String(body.password || '');
-    const role = process.env.ADMIN_PASSWORD && same(pw, process.env.ADMIN_PASSWORD) ? 'admin'
-      : process.env.JUDGE_PASSWORD && same(pw, process.env.JUDGE_PASSWORD) ? 'judge' : null;
-    must(role, 'Wrong password.', 401);
-    const name = clean(body.name, 40);
-    must(name, 'Enter your name.');
-    return { token: token({ role, name }), role, name };
+    await throttle('staff:' + ip, 15);
+    must(process.env.ADMIN_PASSWORD && same(String(body.password || ''), process.env.ADMIN_PASSWORD), 'Wrong password.', 401);
+    return { token: token({ role: 'admin', name: 'Admin' }), role: 'admin', name: 'Admin', id: 'admin' };
   },
   async projects({ user }) {
     must(user?.role === 'team', 'Login as a team.', 401);
@@ -73,12 +112,11 @@ const routes = {
   },
   async save({ user, body }) {
     must(user?.role === 'team', 'Login as a team.', 401);
-    must(json(await store.hget('teams', user.batch)), 'Account no longer exists.', 401);
     must(!(await store.hget('settings', 'locked')), 'Submissions are closed by the organiser.', 423);
     const pid = clean(body.projectId, 30);
     must(/^[a-z0-9_-]{1,30}$/i.test(pid), 'Invalid project.');
     const code = String(body.code || '');
-    must(code.length <= 30000, 'Code is too long (30,000 characters maximum).');
+    must(Buffer.byteLength(code) <= 1000000, 'Code is too large (1 MB maximum).');
     const design = cleanDesign(body.design);
     const submit = !!body.submit;
     if (submit) {
@@ -94,31 +132,62 @@ const routes = {
     return { project };
   },
   async overview({ user }) {
-    must(user?.role === 'admin' || user?.role === 'judge', 'Judge login required.', 401);
+    must(isStaff(user), 'Judge or admin login required.', 401);
+    const admin = user.role === 'admin';
     const [teams, reviews] = await Promise.all([store.hgetall('teams'), store.hgetall('reviews')]);
-    const list = await Promise.all(Object.values(teams).map(async s => {
-      const { salt, pw, ...team } = json(s);
-      const projects = Object.values(await store.hgetall('projects:' + team.batch)).map(json)
-        .map(({ design, code, serial, ...p }) => p);
-      return { ...team, projects };
-    }));
-    return { teams: list, reviews: Object.fromEntries(Object.entries(reviews).map(([k, v]) => [k, json(v)])), locked: !!(await store.hget('settings', 'locked')) };
+    const strip = ({ salt, pw, ...rest }) => rest;
+    const list = await Promise.all(Object.values(teams).map(json).filter(t => admin || t.status === 'approved').map(async t => ({
+      ...strip(t),
+      projects: Object.values(await store.hgetall('projects:' + t.batch)).map(json).map(({ design, code, serial, ...p }) => p),
+    })));
+    const judges = admin ? Object.values(await store.hgetall('judges')).map(s => strip(json(s))) : [];
+    return { teams: list, judges, reviews: Object.fromEntries(Object.entries(reviews).map(([k, v]) => [k, json(v)])), locked: !!(await store.hget('settings', 'locked')) };
+  },
+  async approve({ user, body }) {
+    adminOnly(user);
+    const { key, id } = target(body), account = json(await store.hget(key, id));
+    must(account, 'Account not found.', 404);
+    account.status = body.approved ? 'approved' : 'pending';
+    await store.hset(key, id, JSON.stringify(account));
+    return { ok: true };
+  },
+  async remove({ user, body }) {
+    adminOnly(user);
+    const { key, id } = target(body);
+    must(await store.hget(key, id), 'Account not found.', 404);
+    await store.hdel(key, id);      // first, so the account cannot save anything else
+    const reviews = await store.hgetall('reviews');
+    if (key === 'teams') {
+      for (const pid of Object.keys(await store.hgetall('projects:' + id))) await store.hdel('projects:' + id, pid);
+      for (const field of Object.keys(reviews)) if (field.startsWith(id + '|')) await store.hdel('reviews', field);
+    } else {
+      for (const [field, value] of Object.entries(reviews)) {
+        const all = json(value);
+        if (!all['judge:' + id]) continue;
+        delete all['judge:' + id];
+        await store.hset('reviews', field, JSON.stringify(all));
+      }
+    }
+    return { ok: true };
   },
   async project({ user, body }) {
-    must(user?.role === 'admin' || user?.role === 'judge', 'Judge login required.', 401);
-    const project = json(await store.hget('projects:' + batchId(body.batch), clean(body.projectId, 30)));
+    must(isStaff(user), 'Judge login required.', 401);
+    const batch = batchId(body.batch);
+    await visibleTeam(user, batch);
+    const project = json(await store.hget('projects:' + batch, clean(body.projectId, 30)));
     must(project, 'Project not found.', 404);
     return { project };
   },
   async review({ user, body }) {
-    must(user?.role === 'admin' || user?.role === 'judge', 'Judge login required.', 401);
+    must(isStaff(user), 'Judge login required.', 401);
     const batch = batchId(body.batch), pid = clean(body.projectId, 30);
+    await visibleTeam(user, batch);
     must(await store.hget('projects:' + batch, pid), 'Project not found.', 404);
     const mark = v => Math.min(25, Math.max(0, Math.round(+v) || 0));
     const scores = [0, 1, 2, 3].map(i => mark(body.scores?.[i]));
     const field = `${batch}|${pid}`;
     const all = json(await store.hget('reviews', field)) || {};
-    all[user.name] = { scores, total: scores.reduce((a, b) => a + b, 0), remarks: clean(body.remarks, 500), at: Date.now() };
+    all[user.role === 'admin' ? 'admin' : 'judge:' + user.username] = { name: user.name, scores, total: scores.reduce((a, b) => a + b, 0), remarks: clean(body.remarks, 500), at: Date.now() };
     await store.hset('reviews', field, JSON.stringify(all));
     return { review: all };
   },
@@ -128,13 +197,13 @@ const routes = {
     return { locked: !!body.locked };
   },
   async reset({ user, body }) {
-    must(user?.role === 'admin', 'Admin only.', 403);
-    const batch = batchId(body.batch), team = json(await store.hget('teams', batch));
-    must(team, 'Team not found.', 404);
-    const pw = String(body.password || '');
-    must(pw.length >= 6, 'Password must be at least 6 characters.');
-    team.pw = hash(pw, team.salt);
-    await store.hset('teams', batch, JSON.stringify(team));
+    adminOnly(user);
+    const { key, id } = target(body), account = json(await store.hget(key, id));
+    must(account, 'Account not found.', 404);
+    const pw = String(body.password || ''), min = key === 'teams' ? 6 : 8;
+    must(pw.length >= min && pw.length <= 100, `Password must be at least ${min} characters.`);
+    account.pw = hash(pw, account.salt);
+    await store.hset(key, id, JSON.stringify(account));
     return { ok: true };
   },
 };
@@ -145,12 +214,12 @@ module.exports = async (req, res) => {
     must(req.method === 'POST', 'Use POST.', 405);
     must(SECRET() && SECRET().length >= 16, 'Server setup incomplete: set SESSION_SECRET (16+ characters).', 500);
     let body = req.body;
-    if (body === undefined) { let raw = ''; for await (const c of req) { raw += c; must(raw.length < 200000, 'Request too large.', 413); } body = raw ? JSON.parse(raw) : {}; }
+    if (body === undefined) { let raw = ''; for await (const c of req) { raw += c; must(raw.length < 4000000, 'Request too large.', 413); } body = raw ? JSON.parse(raw) : {}; }
     else if (typeof body === 'string') body = JSON.parse(body);
     must(body && typeof body === 'object', 'Invalid request.');
     const action = String(body.action || '');
     must(Object.prototype.hasOwnProperty.call(routes, action), 'Unknown action.', 404);
-    const user = verify((req.headers.authorization || '').replace(/^Bearer /, ''));
+    const user = await current(verify((req.headers.authorization || '').replace(/^Bearer /, '')));
     const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
     reply(200, await routes[action]({ body, user, ip }));
   } catch (e) {

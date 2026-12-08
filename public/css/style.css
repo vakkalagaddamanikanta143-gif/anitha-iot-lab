@@ -155,3 +155,14 @@ footer p{margin-bottom:6px}
   .index li>div{grid-column:1/-1}
 }
 footer a[href^=mailto]{font-size:.86rem}
+.colorbar{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:8px;font-weight:600;font-size:.92rem}
+.colorbar select{width:auto;padding:3px 8px}
+.colorbar [hidden]{display:none}
+.readings-title{margin:12px 0 6px;border-bottom:1px solid var(--navy);padding-bottom:3px}
+.readings{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 18px;max-height:230px;overflow:auto}
+.reading{display:flex;align-items:center;gap:8px}
+.reading input[type=range]{flex:1;min-width:0}
+.reading input[type=number]{width:96px;padding:3px 6px}
+.stage{height:60vh}
+.scene.tap{cursor:pointer}
+.scene{touch-action:none}

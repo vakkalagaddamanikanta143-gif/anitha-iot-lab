@@ -1,6 +1,7 @@
 (function () {
 'use strict';
-const { BOARDS, PARTS, PROJECTS } = Catalog;
+const { BOARDS, PARTS, PROJECTS, CATEGORIES, LED_COLORS, WIRE_COLORS } = Catalog;
+const MAX_CODE = 1000000;   // 1 MB; the server enforces the same limit
 const app = document.getElementById('app');
 const SVG = 'http://www.w3.org/2000/svg';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -24,6 +25,7 @@ function toast(m) { const t = document.getElementById('toast'); t.textContent = 
 const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
 const write = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage full or blocked */ } };
 let session = read('session');
+if (session && session.role !== 'team' && !session.id) session = null;
 
 async function call(action, data = {}) {
   let r, body;
@@ -32,7 +34,7 @@ async function call(action, data = {}) {
     body = await r.json();
   } catch { throw new Error('Cannot reach the server. Check your internet connection.'); }
   if (!r.ok) {
-    if (r.status === 401 && session && action !== 'login' && action !== 'staff') { setSession(null); location.hash = '#login'; }
+    if (r.status === 401 && session && !/login|staff/i.test(action)) { setSession(null); location.hash = '#login'; }
     throw new Error(body.error || 'Request failed');
   }
   return body;
@@ -45,9 +47,9 @@ function nav() {
   const link = (href, label) => h('a', { href, 'aria-current':page === href ? 'page' : null }, label);
   const n = document.getElementById('nav');
   n.replaceChildren(link('#home', 'Home'));
-  if (!session) n.append(link('#register', 'Register team'), link('#login', 'Team login'), link('#staff', 'Admin and judges'));
+  if (!session) n.append(link('#register', 'Register team'), link('#login', 'Team login'), link('#judgelogin', 'Judge login'), link('#staff', 'Admin'));
   else {
-    n.append(isStaff() ? link('#judge', 'Judge panel') : link('#projects', 'My projects'),
+    n.append(isStaff() ? link('#judge', session.role === 'admin' ? 'Admin panel' : 'Judge panel') : link('#projects', 'My projects'),
       h('span', { class:'who' }, isStaff() ? `Signed in as ${session.name} (${session.role})` : `Batch ${session.batch}, room ${session.room}`),
       h('button', { onclick:() => { setSession(null); location.hash = '#home'; } }, 'Log out'));
   }
@@ -119,10 +121,21 @@ function formPage(title, fields, button, submit) {
   } }, h('h2', {}, title), inputs, err, btn));
 }
 const enter = (page, action) => async data => { setSession(await call(action, data)); location.hash = page; };
+const link = (href, text) => h('p', { style:'text-align:center' }, h('a', { href }, text));
+function waiting(who) {
+  app.replaceChildren(h('div', { class:'wrap' }, h('h2', {}, 'Waiting for approval'),
+    h('p', {}, `Your ${who} account was created. The admin must approve it before you can log in.`),
+    h('p', { style:'margin-top:16px' }, h('a', { class:'btn primary', href:who === 'team' ? '#login' : '#judgelogin' }, 'Go to login'))));
+}
 const register = () => formPage('Register your team', [['batch','Batch number',null,true], ['lead','Team lead name',null,true], ['room','Room number',null,true],
-  ['college','College name'], ['members','Team members (comma separated)'], ['password','Create password (6+ characters)','password',true], ['eventCode','Event code (if the organiser gave one)']], 'Create account', enter('#projects', 'register'));
-const login = () => formPage('Team login', [['batch','Batch number',null,true], ['password','Password','password',true]], 'Login', enter('#projects', 'login'));
-const staffLogin = () => formPage('Admin / Judge login', [['name','Your name',null,true], ['password','Staff password','password',true]], 'Login', enter('#judge', 'staff'));
+  ['college','College name'], ['members','Team members (comma separated)'], ['password','Create password (6+ characters)','password',true], ['eventCode','Event code (if the organiser gave one)']], 'Create account',
+  async data => { await call('register', data); waiting('team'); });
+const login = () => formPage('Team login', [['batch','Batch number',null,true], ['password','Password','password',true]], 'Log in', enter('#projects', 'login'));
+const judgeLogin = () => { formPage('Judge login', [['username','Username',null,true], ['password','Password','password',true]], 'Log in', enter('#judge', 'judgeLogin'));
+  app.append(link('#judgeregister', 'New judge? Request an account')); };
+const judgeRegister = () => formPage('Request a judge account', [['name','Full name',null,true], ['username','Choose a username',null,true], ['password','Create password (8+ characters)','password',true]], 'Request account',
+  async data => { await call('judgeRegister', data); waiting('judge'); });
+const staffLogin = () => formPage('Admin login', [['password','Admin password','password',true]], 'Log in', enter('#judge', 'staff'));
 
 async function projects() {
   app.replaceChildren(h('div', { class:'wrap' }, 'Loading your projects…'));
@@ -157,29 +170,36 @@ function geometry(part) {
     return { w:260, h:136, pins, d };
   }
   const L = d.L || [], R = d.R || [], T = d.T || [];
-  const visual = { lcd:78, oled:92 }[d.visual] || 50;
-  const w = d.visual === 'lcd' || d.visual === 'oled' ? 232 : board ? 170 : 150;
+  const scene = !board && !!d.inputs;
+  const visual = scene ? Effects.H + 6 : { lcd:78, oled:92 }[d.visual] || 50;
+  const w = d.visual === 'lcd' || d.visual === 'oled' ? 232 : board || scene ? 170 : 150;
+  const art = d.visual || scene;
   const rows = Math.max(L.length, R.length);
-  const hgt = Math.max(30 + rows * 17 + 8, d.visual ? 30 + visual + (rows ? rows * 17 : 0) + 8 : 0);
-  const top = d.visual ? 30 + visual : 34;
+  const hgt = Math.max(30 + rows * 17 + 8, art ? 30 + visual + (rows ? rows * 17 : 0) + 8 : 0);
+  const top = art ? 30 + visual : 34;
   const height = Math.max(hgt, top + rows * 17);
   L.forEach((p, i) => pins[p] = [0, top + i*17, p]);
   R.forEach((p, i) => pins[p] = [w, top + i*17, p]);
   T.forEach((p, i) => pins[p] = [45 + i*55, 0, p]);
-  return { w, h:height, pins, d, visual };
+  return { w, h:height, pins, d, visual, scene };
 }
 
 function drawVisual(part, g, v) {
   const mid = g.w / 2, out = [], on = (v.level || 0) > 0;
   const t = (x, y, str, attrs) => s('text', { x, y, 'text-anchor':'middle', ...attrs }, str);
   switch (g.d.visual) {
-    case 'led': out.push(s('circle', { cx:mid, cy:48, r:15, fill:on ? '#ff3b30' : '#5a2a2a', opacity:on ? 0.45 + v.level*0.55 : 1, style:on ? 'filter:drop-shadow(0 0 9px #ff3b30)' : null })); break;
+    case 'supply': out.push(s('rect', { x:mid - 40, y:34, width:80, height:30, rx:4, fill:'#111827' }),
+      t(mid, 54, `${part.volts || 12} V DC`, { 'data-volts':part.volts || 12, style:'fill:#7CFC9A;font-size:14px;font-weight:700' })); break;
+    case 'led': { const c = LED_COLORS[part.color] || LED_COLORS.red;
+      out.push(s('circle', { cx:mid, cy:48, r:15, fill:c, 'data-led':part.color || 'red', opacity:on ? 0.5 + v.level*0.5 : 0.28, stroke:'#fff', 'stroke-width':1, style:on ? `filter:drop-shadow(0 0 10px ${c})` : null })); break; }
     case 'rgb': { const c = v.rgb || [0,0,0]; out.push(s('circle', { cx:mid, cy:48, r:15, fill:c.some(x => x) ? `rgb(${c.map(x => Math.round(x*255))})` : '#555' })); break; }
     case 'bulb': out.push(s('circle', { cx:mid, cy:48, r:16, fill:on ? '#ffe45c' : '#777', style:on ? 'filter:drop-shadow(0 0 12px #ffd000)' : null })); break;
     case 'buzzer': out.push(s('circle', { cx:mid, cy:48, r:14, fill:'#111' }), t(mid, 52, on ? '♪ BEEP' : 'quiet', { style:on ? 'fill:#ffd54f' : null })); break;
     case 'motor': case 'fan': case 'pump': {
       const run = Math.abs(v.level || 0) > 0;
-      out.push(s('g', { class: run ? 'spin' + (v.level < 0 ? ' rev' : '') : null, style:run ? `animation-duration:${(0.35 / Math.abs(v.level)).toFixed(2)}s` : null },
+      const speed = Math.abs(v.level || 0) * (v.volts ? v.volts / 12 : 1);   // more volts, faster fan and pump
+      if (v.volts) out.push(t(26, 52, `${v.volts} V`));
+      out.push(s('g', { class: run ? 'spin' + (v.level < 0 ? ' rev' : '') : null, style:run ? `animation-duration:${(0.35 / speed).toFixed(2)}s;animation-delay:-${(performance.now() / 1000 % (0.35 / speed)).toFixed(3)}s` : null },
         s('circle', { cx:mid, cy:50, r:17, fill:'#eceff1' }), s('path', { d:`M${mid-15} 50H${mid+15}M${mid} 35V65`, stroke:'#37474f', 'stroke-width':6 })));
       out.push(t(g.w - 28, 52, run ? (g.d.visual === 'pump' ? 'FLOW' : v.level < 0 ? 'REV' : 'ON') : 'OFF'));
       break;
@@ -192,6 +212,10 @@ function drawVisual(part, g, v) {
     case 'oled': out.push(s('rect', { x:10, y:30, width:g.w-20, height:86, rx:4, fill:'#000' }),
       ...(v.rows || []).map((row, i) => s('text', { x:16, y:41 + i*10, style:'font-family:monospace;font-size:9px;fill:#6fe3ff;white-space:pre', 'xml:space':'preserve' }, row))); break;
   }
+  if (on && g.d.visual === 'led') { const c = LED_COLORS[part.color] || LED_COLORS.red;
+    for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; out.push(s('line', { x1:mid + Math.cos(a) * 19, y1:48 + Math.sin(a) * 19, x2:mid + Math.cos(a) * 26, y2:48 + Math.sin(a) * 26, stroke:c, 'stroke-width':2.5, opacity:v.level })); } }
+  if (on && g.d.visual === 'buzzer') for (let i = 0; i < 2; i++) { const p = (performance.now() / 500 + i / 2) % 1;
+    out.push(s('circle', { cx:mid, cy:48, r:16 + p * 22, fill:'none', stroke:'#ffd54f', 'stroke-width':2, opacity:1 - p })); }
   return out;
 }
 
@@ -215,7 +239,9 @@ async function lab(projectId, review) {
   let runner = null, preview, frame = 0, started = 0, armed = null, selected = null, zoom = window.innerWidth < 700 ? 0.8 : 1, lastDraw = 0, audio = null, osc = null;
 
   const svg = s('svg', { class:'canvas' });
-  const checks = h('div'), controls = h('div'), serial = h('pre', { class:'serial' }), status = h('span', { class:'tag' }, 'Stopped');
+  const scenes = new Map();      // part id -> scene group, refreshed on its own timer
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const checks = h('div'), controls = h('div', { class:'readings' }), serial = h('pre', { class:'serial' }), status = h('span', { class:'tag' }, 'Stopped');
   const submitBtn = h('button', { class:'primary', onclick:() => save(true) }, 'Submit project');
   const fileLabel = h('div', { class:'msg' });
   const editor = h('textarea', { class:'code', spellcheck:'false', 'aria-label':'Arduino code', placeholder:'Upload your .ino file above. You can edit it here afterwards.', readonly:!!review || !fileName,
@@ -245,14 +271,16 @@ async function lab(projectId, review) {
     svg.setAttribute('width', maxX * zoom); svg.setAttribute('height', maxY * zoom); svg.setAttribute('viewBox', `0 0 ${maxX} ${maxY}`);
     const at = k => { const [id, pin] = k.split('.'); const x = geo.get(id), q = x?.g.pins[pin]; return q ? [x.p.x + q[0], x.p.y + q[1]] : null; };
 
+    scenes.clear();
     const pinNodes = [];     // drawn above the wires so a used pin can still be tapped
     const partNodes = [...geo.values()].map(({ p, g }) => {
       const board = own(BOARDS, p.type);
-      const fill = board ? g.d.color : g.d.grid ? '#8d8a80' : { Sensors:'#2f4a6d', Outputs:'#6d3544', Displays:'#355848', Basics:'#5a5348' }[g.d.cat];
+      const fill = board ? g.d.color : g.d.grid ? '#8d8a80' : ({ Outputs:'#6d3544', Displays:'#355848', Basics:'#5a5348' }[g.d.cat] || '#2f4a6d');
       return s('g', { class:'part' + (selected === p.id ? ' sel' : ''), transform:`translate(${p.x},${p.y})` },
         s('rect', { class:'body grab', width:g.w, height:g.h, rx:3, fill, onpointerdown:e => drag(e, p) }),
         s('text', { x:g.w/2, y:g.d.grid ? 133 : 18, 'text-anchor':'middle', style:'font-weight:700;font-size:11px' }, g.d.name),
         drawVisual(p, g, view.get(p.id) || {}),
+        g.scene ? sceneNode(p, g, circuit) : null,
         Object.entries(g.pins).map(([name, [x, y, label]]) => {
           const k = p.id + '.' + name;
           const tx = x === 0 ? 10 : x === g.w ? g.w - 10 : x;
@@ -262,18 +290,36 @@ async function lab(projectId, review) {
             pinNodes.push(s('circle', { class:'pin' + (armed === k ? ' armed' : ''), 'data-pin':k, cx:p.x + x, cy:p.y + y, r:5.5, onclick:() => pinClick(k) }, s('title', {}, `${g.d.name}: ${name}`))) && null);
         }));
     });
-    const wireNodes = design.wires.map(([a, b], i) => {
+    const wireNodes = design.wires.map(([a, b, chosen], i) => {
       const p = at(a), q = at(b); if (!p || !q) return null;
       const mx = (p[0] + q[0]) / 2, sag = Math.max(p[1], q[1]) + 25;
       const power = /\.(5V|3V3|VIN|VCC|VDD|\+)$/.test(a + '') || /\.(5V|3V3|VIN|VCC|VDD|\+)$/.test(b);
       const ground = /\.(GND2?|VSS|-|K)$/.test(a) || /\.(GND2?|VSS|-|K)$/.test(b);
-      return s('path', { class:'wire' + (selected === 'w' + i ? ' sel' : ''), d:`M${p[0]} ${p[1]}Q${mx} ${sag} ${q[0]} ${q[1]}`, stroke:ground ? '#111' : power ? '#d50000' : COLORS[i % COLORS.length],
-        onclick:() => { selected = 'w' + i; draw(); } });
+      return s('path', { class:'wire' + (selected === 'w' + i ? ' sel' : ''), d:`M${p[0]} ${p[1]}Q${mx} ${sag} ${q[0]} ${q[1]}`, stroke:WIRE_COLORS[chosen] || (ground ? '#111' : power ? '#d50000' : COLORS[i % COLORS.length]),
+        'data-wire':i, onclick:() => { selected = 'w' + i; draw(); showColors(); } });
     });
     svg.replaceChildren(...partNodes, ...wireNodes.filter(Boolean), ...pinNodes);
   }
+  function paintScene(entry) {
+    const { node, p, w } = entry, state = (runner?.circuit || preview).state.get(p.id);
+    if (state) node.replaceChildren(...Effects.scene(s, p.type, state, w, still ? 0 : performance.now() / 1000));
+  }
+  function sceneNode(p, g) {
+    const toggle = (PARTS[p.type].inputs || []).find(i => i.toggle);
+    const node = s('g', { transform:'translate(8 28)', 'data-scene':p.type, class:toggle ? 'scene tap' : 'scene',
+      onpointerdown:e => {
+        if (!toggle) return drag(e, p);
+        e.preventDefault();
+        const next = preview.state.get(p.id)[toggle.key] ? 0 : 1;
+        inputs.set(p.id + '|' + toggle.key, next); preview.setInput(p.id, toggle.key, next); runner?.circuit.setInput(p.id, toggle.key, next);
+        drawControls(); draw();
+      } });
+    const entry = { node, p, w:g.w - 16 };
+    scenes.set(p.id, entry); paintScene(entry);
+    return node;
+  }
   function drag(e, p) {
-    selected = p.id;
+    selected = p.id; showColors();
     if (review) return;
     e.preventDefault();
     const [x0, y0] = point(e), px = p.x, py = p.y;
@@ -285,14 +331,23 @@ async function lab(projectId, review) {
   function pinClick(k) {
     if (review) return;
     if (!armed) { armed = k; draw(); return; }
-    if (armed !== k && !design.wires.some(w => w.includes(k) && w.includes(armed))) { design.wires.push([armed, k]); armed = null; rebuild(); }
+    if (armed !== k && !design.wires.some(w => w.includes(k) && w.includes(armed))) { design.wires.push(wireColor ? [armed, k, wireColor] : [armed, k]); armed = null; rebuild(); }
     else { armed = null; draw(); }
+  }
+  // first place on the canvas where the new part does not cover another one
+  function freeSpot(type) {
+    const size = geometry({ type });
+    const used = design.parts.filter(p => own(BOARDS, p.type) || own(PARTS, p.type)).map(p => ({ x:p.x, y:p.y, ...geometry(p) }));
+    for (let y = 20; y < 4000; y += 20)
+      for (const x of [260, 460, 660, 40])
+        if (!used.some(u => x < u.x + u.w + 20 && x + size.w + 20 > u.x && y < u.y + u.h + 20 && y + size.h + 20 > u.y)) return [x, y];
+    return [40, 20];
   }
   function add(type) {
     if (own(BOARDS, type) && design.parts.some(p => own(BOARDS, p.type))) return toast('Only one controller board per project. Delete the current board first.');
     if (design.parts.length >= 60) return toast('Component limit reached.');
     const n = design.parts.length;
-    const place = own(BOARDS, type) ? [60, 60] : [300 + (n % 3) * 250, 30 + Math.floor(n / 3) * 170 % 680];
+    const place = own(BOARDS, type) && !design.parts.length ? [40, 60] : freeSpot(type);
     design.parts.push({ id:'p' + Date.now().toString(36) + n, type, x:place[0], y:place[1] });
     rebuild();
   }
@@ -300,8 +355,37 @@ async function lab(projectId, review) {
     if (!selected) return toast('Tap a component or wire first, then press Delete.');
     if (selected[0] === 'w' && /^w\d+$/.test(selected)) design.wires.splice(+selected.slice(1), 1);
     else { design.parts = design.parts.filter(p => p.id !== selected); design.wires = design.wires.filter(w => !w.some(k => k.split('.')[0] === selected)); }
-    selected = null; armed = null; rebuild();
+    selected = null; armed = null; showColors(); rebuild();
   }
+
+  /* wire and LED colours */
+  let wireColor = '';
+  const picker = (label, names, auto, onpick) => h('select', { 'aria-label':label, onchange:e => onpick(e.target.value) },
+    auto && h('option', { value:'' }, auto), names.map(n => h('option', { value:n }, n[0].toUpperCase() + n.slice(1))));
+  const wireSelect = picker('Wire colour', Object.keys(WIRE_COLORS), 'Automatic', v => {
+    const i = /^w\d+$/.test(selected || '') ? +selected.slice(1) : -1;
+    if (i >= 0 && design.wires[i]) { design.wires[i] = v ? [design.wires[i][0], design.wires[i][1], v] : design.wires[i].slice(0, 2); selected = null; showColors(); changed(); draw(); }
+    else wireColor = v;
+  });
+  const ledSelect = picker('LED colour', Object.keys(LED_COLORS), null, v => {
+    const led = design.parts.find(p => p.id === selected && p.type === 'led');
+    if (led) { led.color = v; changed(); draw(); }
+  });
+  const ledLabel = h('label', {}, 'LED colour ', ledSelect);
+  const voltSelect = h('select', { 'aria-label':'Supply voltage', onchange:e => {
+    const supply = design.parts.find(p => p.id === selected && p.type === 'battery');
+    if (supply) { supply.volts = +e.target.value; stop(); rebuild(); }
+  } }, [5, 6, 9, 12].map(v => h('option', { value:v }, v + ' V')));
+  const voltLabel = h('label', {}, 'Supply voltage ', voltSelect);
+  function showColors() {
+    const led = design.parts.find(p => p.id === selected && p.type === 'led');
+    ledLabel.hidden = !led; if (led) ledSelect.value = led.color || 'red';
+    const supply = design.parts.find(p => p.id === selected && p.type === 'battery');
+    voltLabel.hidden = !supply; if (supply) voltSelect.value = supply.volts || 12;
+    const wire = /^w\d+$/.test(selected || '') && design.wires[+selected.slice(1)];
+    wireSelect.value = wire ? wire[2] || '' : wireColor;
+  }
+  const colorBar = h('div', { class:'colorbar' }, h('label', {}, 'Wire colour ', wireSelect), ledLabel, voltLabel);
 
   /* sensor controls */
   const inputs = new Map();   // remembered sensor values across runs
@@ -310,12 +394,21 @@ async function lab(projectId, review) {
     const list = design.parts.filter(p => PARTS[p.type]?.inputs);
     controls.replaceChildren(...(list.length ? list.flatMap(p => PARTS[p.type].inputs.map(i => {
       const k = p.id + '|' + i.key, value = inputs.get(k) ?? i.value;
-      const out = h('b', {}, i.toggle ? '' : ` ${value}${i.unit}`);
-      const el = h('input', { type:i.toggle ? 'checkbox' : 'range', min:i.min, max:i.max, 'aria-label':i.label,
-        oninput:e => { const v = i.toggle ? +e.target.checked : +e.target.value; inputs.set(k, v); if (!i.toggle) out.textContent = ` ${v}${i.unit}`;
-          preview.setInput(p.id, i.key, v); runner?.circuit.setInput(p.id, i.key, v); draw(); } });
-      if (i.toggle) el.checked = !!value; else el.value = value;
-      return h('div', { class:'control' }, h('div', {}, `${PARTS[p.type].name} — ${i.label}`, out), el);
+      const apply = v => { inputs.set(k, v); preview.setInput(p.id, i.key, v); runner?.circuit.setInput(p.id, i.key, v); draw(); };
+      const name = `${PARTS[p.type].name}: ${i.label}`;
+      if (i.toggle) {
+        const box = h('input', { type:'checkbox', onchange:e => apply(+e.target.checked) });
+        box.checked = !!value;
+        return h('label', { class:'control' }, box, ' ' + name);
+      }
+      const range = { min:i.min, max:i.max, step:i.step || 1 };
+      const bar = h('input', { type:'range', ...range, 'aria-label':name, oninput:e => { exact.value = e.target.value; apply(+e.target.value); } });
+      const exact = h('input', { type:'number', ...range, step:'any', 'aria-label':name + ' exact value', onchange:e => {
+        const v = e.target.value === '' ? +bar.value : Math.min(i.max, Math.max(i.min, +e.target.value));
+        e.target.value = bar.value = v; apply(v);
+      } });
+      bar.value = exact.value = value;
+      return h('div', { class:'control' }, h('div', {}, name), h('div', { class:'reading' }, bar, exact, h('span', {}, i.unit)));
     })) : [h('p', { class:'control' }, 'Add sensors to control their values here.')]));
     applyInputs(preview);
   }
@@ -380,14 +473,16 @@ async function lab(projectId, review) {
 
   const upload = h('input', { type:'file', accept:'.ino,.cpp,.txt', 'aria-label':'Upload Arduino code', onchange:async e => {
     const f = e.target.files[0]; if (!f) return;
-    if (!/\.(ino|cpp|txt)$/i.test(f.name) || f.size > 30000) return toast('Choose a .ino file under 30 KB.');
+    const problem = !/\.(ino|cpp|txt)$/i.test(f.name) ? 'Not uploaded: choose a .ino file.'
+      : f.size > MAX_CODE ? `Not uploaded: the file is ${(f.size / 1e6).toFixed(1)} MB and the limit is 1 MB.` : '';
+    if (problem) { e.target.value = ''; fileLabel.textContent = problem; fileLabel.className = 'msg bad'; return toast(problem); }
     code = await f.text(); fileName = f.name.slice(0, 80); editor.value = code; editor.readOnly = false; stop(); changed(); drawChecks(); e.target.value = '';
   } });
   const serialInput = h('input', { placeholder:'Send to Serial', 'aria-label':'Serial input', onkeydown:e => { if (e.key === 'Enter' && runner) { runner.circuit.send(e.target.value + '\n'); e.target.value = ''; } } });
 
   const palette = h('div', { class:'panel palette' },
     h('h4', {}, 'Boards'), Object.entries(BOARDS).map(([t, b]) => h('button', { onclick:() => add(t) }, '+ ' + b.name)),
-    ['Basics','Sensors','Outputs','Displays'].map(cat => [h('h4', {}, cat), Object.entries(PARTS).filter(([, p]) => p.cat === cat).map(([t, p]) => h('button', { onclick:() => add(t) }, '+ ' + p.name))]));
+    CATEGORIES.map(cat => [h('h4', {}, cat), Object.entries(PARTS).filter(([, p]) => p.cat === cat).map(([t, p]) => h('button', { onclick:() => add(t) }, '+ ' + p.name))]));
 
   const center = h('div', { class:'panel' },
     h('div', { class:'toolbar' },
@@ -398,13 +493,14 @@ async function lab(projectId, review) {
       h('button', { 'aria-label':'Zoom out', onclick:() => { zoom = Math.max(0.4, zoom - 0.2); draw(); } }, 'Zoom out'),
       !review && h('button', { disabled:locked, onclick:() => save(false) }, 'Save draft'),
       !review && submitBtn),
+    !review && colorBar,
     h('div', { class:'stage' }, svg),
+    h('h4', { class:'readings-title' }, 'Sensor readings (change them any time, also while running)'), controls,
     h('small', { class:'hint' }, review ? 'Review mode: press Run and change sensor values.' : 'Tap one pin, then another, to wire them. Tap a wire or part, then Delete. Relays are active LOW.'));
 
   const side = h('div', { class:'panel side' },
     review && review.form,
     h('h4', {}, 'Arduino code'), !review && upload, fileLabel, editor,
-    h('h4', {}, 'Sensor controls'), controls,
     h('h4', {}, 'Serial monitor'), serial, serialInput,
     h('h4', {}, 'Checks'), checks);
 
@@ -418,7 +514,9 @@ async function lab(projectId, review) {
     h('div', { class:'lab' }, review ? h('div', { class:'panel palette' }, h('h4', {}, 'Components used'), design.parts.map(p => h('div', {}, (BOARDS[p.type] || PARTS[p.type])?.name))) : palette, center, side));
   const onKey = e => { if ((e.key === 'Delete' || e.key === 'Backspace') && !review && selected && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) remove(); };
   document.addEventListener('keydown', onKey);
-  stopLab = () => { stop(); audio?.close(); document.removeEventListener('keydown', onKey); };
+  const animate = still ? 0 : setInterval(() => scenes.forEach(paintScene), 80);
+  stopLab = () => { clearInterval(animate); stop(); audio?.close(); document.removeEventListener('keydown', onKey); };
+  showColors();
   rebuild();
 }
 
@@ -426,10 +524,41 @@ async function lab(projectId, review) {
 let overview = null;
 const average = r => { const v = Object.values(r || {}); return v.length ? (v.reduce((a, b) => a + b.total, 0) / v.length).toFixed(1) : ''; };
 
+/* approve, block, reset or delete accounts (admin only) */
+function accounts() {
+  const act = async (action, data, done) => { try { await call(action, data); toast(done); await judge(); } catch (e) { toast(e.message); } };
+  const buttons = (type, id, status, label) => h('td', {},
+    status === 'approved'
+      ? h('button', { onclick:() => act('approve', { type, id, approved:false }, 'Access blocked') }, 'Block')
+      : h('button', { class:'primary', onclick:() => act('approve', { type, id, approved:true }, 'Account approved') }, 'Approve'),
+    h('button', { onclick:() => { const password = prompt(`New password for ${label}`); if (password) act('reset', { type, id, password }, 'Password changed'); } }, 'Reset password'),
+    h('button', { class:'danger', onclick:() => {
+      const lost = type === 'team' ? 'its projects and scores' : 'the scores this judge gave';
+      if (confirm(`Delete ${label}? This also deletes ${lost}. It cannot be undone.`)) act('remove', { type, id }, 'Account deleted');
+    } }, 'Delete'));
+  const state = s => h('td', {}, h('span', { class:'tag ' + (s === 'approved' ? 'submitted' : 'draft') }, s === 'approved' ? 'Approved' : 'Not approved'));
+  const order = (a, b) => (a.status === 'approved') - (b.status === 'approved') || a.created - b.created;
+  const table = (heads, rows) => h('div', { class:'table' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows)));
+  const pending = overview.teams.filter(t => t.status !== 'approved');
+  return h('div', { style:'margin-bottom:34px' },
+    h('h2', {}, 'Team accounts'),
+    pending.length > 1 && h('button', { onclick:async () => {
+      if (!confirm(`Approve all ${pending.length} waiting teams?`)) return;
+      try { for (const t of pending) await call('approve', { type:'team', id:t.batch, approved:true }); toast('Teams approved'); } catch (e) { toast(e.message); }
+      judge().catch(e => toast(e.message));
+    } }, `Approve all waiting teams (${pending.length})`),
+    table(['Batch','Team lead','Room','College','Status','Actions'], [...overview.teams].sort(order).map(t =>
+      h('tr', {}, h('td', {}, t.batch), h('td', {}, t.lead), h('td', {}, t.room), h('td', {}, t.college), state(t.status), buttons('team', t.batch, t.status, 'batch ' + t.batch)))),
+    h('h2', { style:'margin-top:30px' }, 'Judge accounts'),
+    overview.judges.length ? table(['Name','Username','Status','Actions'], [...overview.judges].sort(order).map(j =>
+      h('tr', {}, h('td', {}, j.name), h('td', {}, j.username), state(j.status), buttons('judge', j.username, j.status, 'judge ' + j.name))))
+      : h('p', {}, 'No judge has requested an account yet. Judges use Judge login, then Request an account.'));
+}
+
 async function judge() {
   app.replaceChildren(h('div', { class:'wrap' }, 'Loading all batches…'));
   overview = await call('overview');
-  const rows = overview.teams.flatMap(t => (t.projects.length ? t.projects : [null]).map(p => ({ t, p, score:p ? average(overview.reviews[`${t.batch}|${p.projectId}`]) : '' })))
+  const rows = overview.teams.filter(t => t.status === 'approved').flatMap(t => (t.projects.length ? t.projects : [null]).map(p => ({ t, p, score:p ? average(overview.reviews[`${t.batch}|${p.projectId}`]) : '' })))
     .sort((a, b) => (b.score || -1) - (a.score || -1) || a.t.batch.localeCompare(b.t.batch));
   const body = h('tbody');
   const filter = h('input', { placeholder:'Search batch, room, lead or project…', oninput:() => fill() });
@@ -439,8 +568,7 @@ async function judge() {
       h('td', {}, t.batch), h('td', {}, t.lead), h('td', {}, t.room), h('td', {}, t.college),
       h('td', {}, p?.title || '—'), h('td', {}, h('span', { class:'tag ' + (p?.status || '') }, p?.status || 'not started')),
       h('td', {}, score),
-      h('td', {}, p && h('a', { class:'btn', href:`#review/${t.batch}/${p.projectId}` }, 'Check design'),
-        session.role === 'admin' && h('button', { onclick:async () => { const pw = prompt(`New password for batch ${t.batch} (6+ characters)`); if (!pw) return; try { await call('reset', { batch:t.batch, password:pw }); toast('Password changed'); } catch (e) { toast(e.message); } } }, 'Reset password')))));
+      h('td', {}, p && h('a', { class:'btn', href:`#review/${t.batch}/${p.projectId}` }, 'Check design')))));
   }
   function exportCsv() {
     const cell = v => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
@@ -449,8 +577,9 @@ async function judge() {
     a.click();
   }
   app.replaceChildren(h('div', { class:'wrap' },
-    h('h2', {}, 'Judge panel'),
-    h('p', {}, `${overview.teams.length} team(s) · ${rows.filter(r => r.p?.status === 'submitted').length} submitted project(s) · ${overview.locked ? 'Submissions CLOSED' : 'Submissions open'}`),
+    session.role === 'admin' && accounts(),
+    h('h2', {}, session.role === 'admin' ? 'Projects and scores' : 'Judge panel'),
+    h('p', {}, `${overview.teams.filter(t => t.status === 'approved').length} approved team(s) · ${rows.filter(r => r.p?.status === 'submitted').length} submitted project(s) · ${overview.locked ? 'Submissions CLOSED' : 'Submissions open'}`),
     h('div', { class:'row', style:'margin:10px 0;flex-wrap:wrap' },
       h('button', { onclick:() => judge().catch(e => toast(e.message)) }, 'Refresh'), h('button', { onclick:exportCsv }, 'Export CSV'),
       session.role === 'admin' && h('button', { class:'danger', onclick:async () => { try { await call('lock', { locked:!overview.locked }); judge(); } catch (e) { toast(e.message); } } }, overview.locked ? 'Open submissions' : 'Close submissions')),
@@ -461,7 +590,7 @@ async function judge() {
 
 async function review(batch, projectId) {
   overview ||= await call('overview');
-  const mine = overview.reviews[`${batch}|${projectId}`]?.[session.name];
+  const mine = overview.reviews[`${batch}|${projectId}`]?.[session.id];
   const labels = ['Circuit design', 'Code quality', 'Working output', 'Innovation'];
   const marks = labels.map((l, i) => h('input', { type:'number', min:0, max:25, value:mine?.scores[i] ?? 0, 'aria-label':l }));
   const remarks = h('textarea', { rows:3, placeholder:'Remarks', maxlength:500 }); remarks.value = mine?.remarks || '';
@@ -478,12 +607,14 @@ async function route() {
     if (page === 'register') register();
     else if (page === 'login') login();
     else if (page === 'staff') staffLogin();
+    else if (page === 'judgelogin') judgeLogin();
+    else if (page === 'judgeregister') judgeRegister();
     else if (page === 'projects' || page === 'lab') {
       if (session?.role !== 'team') location.hash = '#login';
       else if (page === 'lab' && /^[a-z0-9_-]{1,30}$/i.test(a || '')) await lab(a);
       else await projects();
     } else if (page === 'judge' || page === 'review') {
-      if (!isStaff()) location.hash = '#staff'; else if (page === 'review') await review(a, b); else await judge();
+      if (!isStaff()) location.hash = '#judgelogin'; else if (page === 'review') await review(a, b); else await judge();
     } else home();
   } catch (e) { app.replaceChildren(h('div', { class:'wrap' }, h('div', { class:'msg bad' }, e.message), h('button', { onclick:route }, 'Try again'))); }
 }

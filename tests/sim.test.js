@@ -49,3 +49,21 @@ test('infinite loop does not freeze; errors are reported', () => {
   assert.throws(() => createRunner(code('1_uno_blink.ino'), design({ b: 'uno' }, ['b.5V b.GND'])), /Short circuit/);
   assert.throws(() => Sketch.parse('void setup(){}'), /setup\(\) and loop\(\)/);
 });
+
+// fan and pump switched by relays from an external supply
+{
+  const assert = require('assert');
+  const parts = design({ b:'uno', r:'relay2', f:'fan', p:'pump', e:'battery', t:'dht11', s:'soil' },
+    ['r.VCC b.5V', 'r.GND b.GND', 'r.IN1 b.D7', 'r.IN2 b.D8', 'e.+ r.COM1', 'e.+ r.COM2', 'r.NO1 f.+', 'r.NO2 p.+', 'f.- e.-', 'p.- e.-',
+     't.VCC b.5V', 't.DATA b.D2', 't.GND b.GND2', 's.VCC b.5V', 's.AO b.A0', 's.GND b.GND2']);
+  const c = require('../public/js/sim.js').createCircuit(parts);
+  assert.deepStrictEqual(c.staticCheck().notes.filter(n => /board/.test(n)), []);
+  const bad = require('../public/js/sim.js').createCircuit(design({ b:'uno', f:'fan' }, ['b.5V f.+', 'f.- b.GND']));
+  assert(bad.staticCheck().notes.some(n => /do not power it from the board/.test(n)));
+  parts.parts.find(x => x.id === 'e').volts = 9;
+  const r = createRunner(code('5_uno_fan_pump_relay.ino'), parts), lv = id => r.circuit.view.get(id);
+  advance(r, 0, 1200); assert.deepStrictEqual([lv('f').level, lv('p').level, lv('p').volts], [0, 1, 9]);   // 29 C, dry soil
+  r.circuit.setInput('t', 't', 40); r.circuit.setInput('s', 'wet', 90);
+  advance(r, 1216, 2600); assert.deepStrictEqual([lv('f').level, lv('p').level, lv('f').volts], [1, 0, 9]);
+  console.log('PASS fan and pump wiring checks');
+}
